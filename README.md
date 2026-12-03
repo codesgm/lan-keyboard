@@ -56,6 +56,11 @@ Na primeira execução, o Firewall do Windows pergunta se libera o programa. Cli
    ```bash
    ~/Downloads/lan-keyboard-linux-x64
    ```
+5. Opcional: crie o atalho no menu de apps, com ícone, para fixar na dock:
+   ```bash
+   ~/Downloads/lan-keyboard-linux-x64 --install
+   ```
+   Para remover: `--uninstall`. Se mover o binário de lugar, rode `--install` de novo.
 
 ## Uso
 
