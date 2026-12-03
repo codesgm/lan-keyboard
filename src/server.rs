@@ -58,6 +58,9 @@ impl Desktop {
     }
 }
 
+/// Intervalo de envio de movimento (~60 Hz, refresh típico de monitor).
+const MOVE_FLUSH: Duration = Duration::from_millis(16);
+
 pub enum CapEvent {
     /// Cursor bateu na borda; captura ativa. `along` = posição na borda (px).
     Activated { along: f32 },
@@ -151,6 +154,11 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     // Some(along na entrada) = captura ativa e cliente controlando.
     let mut captured: Option<f32> = None;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(1));
+    // Mouse de 1000 Hz -> 1000 eventos/s no compositor do outro lado (GNOME chega a 50% CPU).
+    // Soma os movimentos e envia 1 por quadro (~60 Hz).
+    let mut pending_move = (0.0f32, 0.0f32);
+    let mut move_tick = tokio::time::interval(MOVE_FLUSH);
+    move_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let awake = crate::awake::Awake::start();
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
     let limiter = Arc::new(Mutex::new(Limiter::default()));
@@ -213,6 +221,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                 Some(CapEvent::Failed(e)) => anyhow::bail!("captura: {e}"),
                 Some(CapEvent::Activated { along }) => {
                     log::info!("captura ativada em {along}");
+                    pending_move = (0.0, 0.0);
                     match client.as_mut() {
                         Some(c) => {
                             let pos = layout(c).local_to_remote(along);
@@ -233,15 +242,36 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                         }
                     }
                 }
+                Some(CapEvent::Input(Msg::MouseMove { dx, dy })) => {
+                    if captured.is_some() {
+                        pending_move.0 += dx;
+                        pending_move.1 += dy;
+                    }
+                }
                 Some(CapEvent::Input(msg)) => {
                     if let (Some(along), Some(c)) = (captured, client.as_mut()) {
-                        if c.send(&msg).await.is_err() {
+                        // Movimento pendente antes de clique/tecla, p/ manter a ordem.
+                        let mv = std::mem::take(&mut pending_move);
+                        let mut ok = mv == (0.0, 0.0) || c.send(&Msg::MouseMove { dx: mv.0, dy: mv.1 }).await.is_ok();
+                        ok = ok && c.send(&msg).await.is_ok();
+                        if !ok {
                             captured = None;
                             release(along);
                         }
                     }
                 }
             },
+            _ = move_tick.tick() => {
+                let mv = std::mem::take(&mut pending_move);
+                if mv != (0.0, 0.0) {
+                    if let (Some(along), Some(c)) = (captured, client.as_mut()) {
+                        if c.send(&Msg::MouseMove { dx: mv.0, dy: mv.1 }).await.is_err() {
+                            captured = None;
+                            release(along);
+                        }
+                    }
+                }
+            }
             _ = heartbeat.tick() => {
                 if let Some(c) = client.as_mut() {
                     let _ = c.send(&Msg::Heartbeat).await;

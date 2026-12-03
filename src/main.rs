@@ -7,6 +7,8 @@ mod capture_windows;
 mod awake;
 mod client;
 mod config;
+#[cfg(target_os = "linux")]
+mod desktop_entry;
 mod gui;
 #[cfg(target_os = "linux")]
 mod inject_linux;
@@ -34,6 +36,23 @@ fn main() -> eframe::Result {
     }
     logger.init();
     let cfg = config::Config::load();
+    #[cfg(target_os = "linux")]
+    {
+        let r = if std::env::args().any(|a| a == "--install") {
+            Some(desktop_entry::install())
+        } else if std::env::args().any(|a| a == "--uninstall") {
+            Some(desktop_entry::uninstall())
+        } else {
+            None
+        };
+        if let Some(r) = r {
+            if let Err(e) = r {
+                eprintln!("erro: {e:#}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     if std::env::args().any(|a| a == "--headless") {
         if let Err(e) = worker::run_headless(cfg) {
             log::error!("{e:#}");
@@ -44,7 +63,13 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([560.0, 420.0])
-            .with_title("lan-keyboard"),
+            .with_title("lan-keyboard")
+            // app_id casa com o .desktop instalado (--install) -> ícone certo na dock do GNOME.
+            .with_app_id("lan-keyboard")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                    .expect("ícone inválido"),
+            ),
         ..Default::default()
     };
     eframe::run_native(
