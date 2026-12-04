@@ -21,7 +21,7 @@ pub async fn start(side: Side) -> anyhow::Result<CaptureHandle> {
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<anyhow::Result<Desktop>>();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(rt) => rt,
             Err(e) => return drop(ready_tx.send(Err(e.into()))),
@@ -37,7 +37,7 @@ pub async fn start(side: Side) -> anyhow::Result<CaptureHandle> {
         });
     });
     let desktop = ready_rx.await.map_err(|_| anyhow::anyhow!("thread de captura morreu"))??;
-    Ok(CaptureHandle { desktop, events: ev_rx, cmds: cmd_tx })
+    Ok(CaptureHandle { desktop, events: ev_rx, cmds: cmd_tx, thread: Some(thread) })
 }
 
 async fn setup_and_run(
@@ -56,7 +56,22 @@ async fn setup_and_run(
         .await
         .context("permissão de captura negada")?;
 
-    let fd = ic.connect_to_eis(&session, Default::default()).await?;
+    // Sempre encerra a sessão, mesmo com erro: sessão aberta e captura ativa
+    // deixam o GNOME segurando teclado e mouse.
+    let r = session_body(side, &ic, &session, tx, cmd_rx, ready).await;
+    cleanup(&ic, &session).await;
+    r
+}
+
+async fn session_body(
+    side: Side,
+    ic: &InputCapture,
+    session: &Session<InputCapture>,
+    tx: &mpsc::UnboundedSender<CapEvent>,
+    cmd_rx: mpsc::UnboundedReceiver<CapCmd>,
+    ready: &mut Option<tokio::sync::oneshot::Sender<anyhow::Result<Desktop>>>,
+) -> anyhow::Result<()> {
+    let fd = ic.connect_to_eis(session, Default::default()).await?;
     let stream = UnixStream::from(fd);
     stream.set_nonblocking(true)?;
     let context = ei::Context::new(stream)?;
@@ -65,7 +80,7 @@ async fn setup_and_run(
         .await
         .context("handshake libei falhou")?;
 
-    let zones = ic.zones(&session, Default::default()).await?.response()?;
+    let zones = ic.zones(session, Default::default()).await?.response()?;
     let regions: Vec<_> = zones
         .regions()
         .iter()
@@ -87,7 +102,7 @@ async fn setup_and_run(
         .collect();
     log::info!("zonas {regions:?}, barreiras {:?}", barriers.iter().map(|b| b.position().as_tuple()).collect::<Vec<_>>());
     let resp = ic
-        .set_pointer_barriers(&session, &barriers, zones.zone_set(), Default::default())
+        .set_pointer_barriers(session, &barriers, zones.zone_set(), Default::default())
         .await?
         .response()?;
     let failed = resp.failed_barriers();
@@ -98,13 +113,31 @@ async fn setup_and_run(
 
     let activated = ic.receive_activated().await?;
     let deactivated = ic.receive_deactivated().await?;
-    ic.enable(&session, Default::default()).await?;
+    ic.enable(session, Default::default()).await?;
 
     if let Some(r) = ready.take() {
         let _ = r.send(Ok(desktop));
     }
-    run(side, desktop, &ic, &session, context, ei_events, activated, deactivated, tx, cmd_rx).await
+    run(side, desktop, ic, session, context, ei_events, activated, deactivated, tx, cmd_rx).await
 }
+
+/// Solta captura, desativa e fecha a sessão (cada passo com timeout).
+async fn cleanup(ic: &InputCapture, session: &Session<InputCapture>) {
+    use std::time::Duration;
+    let t = Duration::from_secs(1);
+    if let Ok(Err(e)) = tokio::time::timeout(t, ic.release(session, ReleaseOptions::default())).await {
+        log::debug!("cleanup release: {e}");
+    }
+    if let Ok(Err(e)) = tokio::time::timeout(t, ic.disable(session, Default::default())).await {
+        log::debug!("cleanup disable: {e}");
+    }
+    match tokio::time::timeout(t, session.close()).await {
+        Ok(Ok(())) => log::info!("sessão de captura encerrada"),
+        Ok(Err(e)) => log::warn!("falha ao fechar sessão de captura: {e}"),
+        Err(_) => log::warn!("timeout ao fechar sessão de captura"),
+    }
+}
+
 
 #[allow(clippy::too_many_arguments)]
 async fn run(

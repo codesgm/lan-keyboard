@@ -80,6 +80,26 @@ pub struct CaptureHandle {
     pub desktop: Desktop,
     pub events: mpsc::UnboundedReceiver<CapEvent>,
     pub cmds: mpsc::UnboundedSender<CapCmd>,
+    /// Thread de captura; o Drop espera ela encerrar a sessão no SO.
+    pub thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for CaptureHandle {
+    fn drop(&mut self) {
+        // Fecha o canal de comandos -> thread solta a captura e encerra.
+        self.cmds = mpsc::unbounded_channel().0;
+        if let Some(t) = self.thread.take() {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            while !t.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else {
+                log::warn!("captura não encerrou em 4s");
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -144,7 +164,9 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
         .with_context(|| format!("porta {} ocupada?", cfg.port))?;
 
     shared.status("Iniciando captura…");
-    let CaptureHandle { desktop, events: mut cap, cmds } = start_capture(cfg.remote_side).await?;
+    let mut capture = start_capture(cfg.remote_side).await?;
+    let desktop = capture.desktop;
+    let cmds = capture.cmds.clone();
     shared.update(|s| s.local_size = Some((desktop.w as u32, desktop.h as u32)));
     log::info!("desktop local {desktop:?}");
 
@@ -228,7 +250,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                 }
                 _ => {}
             },
-            ev = cap.recv() => match ev {
+            ev = capture.events.recv() => match ev {
                 None => anyhow::bail!("captura encerrou"),
                 Some(CapEvent::Failed(e)) => anyhow::bail!("captura: {e}"),
                 Some(CapEvent::Activated { along }) => {

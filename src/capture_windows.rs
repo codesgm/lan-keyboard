@@ -74,7 +74,7 @@ pub fn start(side: Side) -> anyhow::Result<CaptureHandle> {
         }
     });
 
-    Ok(CaptureHandle { desktop, events: ev_rx, cmds: cmd_tx })
+    Ok(CaptureHandle { desktop, events: ev_rx, cmds: cmd_tx, thread: None })
 }
 
 /// Ao parar o servidor: solta captura, remove hooks.

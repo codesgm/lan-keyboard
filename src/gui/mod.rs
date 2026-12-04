@@ -432,7 +432,18 @@ fn local_ip() -> Option<String> {
     Some(s.local_addr().ok()?.ip().to_string())
 }
 
+impl Drop for App {
+    /// Fechar a janela para o servidor/cliente e solta a captura antes de sair.
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        self.stop();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let (status, local, remote, peer, remote_mons) = self
             .shared
