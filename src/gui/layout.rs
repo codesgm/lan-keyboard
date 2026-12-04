@@ -2,9 +2,10 @@
 
 use super::theme::{ACCENT, BORDER, MUTED, TEXT};
 use crate::config::{Config, Side};
+use crate::monitors::{self, Monitor};
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-pub fn show(ui: &mut egui::Ui, cfg: &mut Config, local_name: &str, remote_name: &str) {
+pub fn show(ui: &mut egui::Ui, cfg: &mut Config, local_mons: &[Monitor], local_name: &str, remote_name: &str) {
     let avail = ui.available_size();
     let (resp, painter) = ui.allocate_painter(avail, Sense::drag());
     let area = resp.rect;
@@ -49,13 +50,13 @@ pub fn show(ui: &mut egui::Ui, cfg: &mut Config, local_name: &str, remote_name: 
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
-    let res = |s: (u32, u32)| format!("{} × {}", s.0, s.1);
-    draw_screen(&painter, local_rect, local_name, &res(cfg.local_size), "ESTE PC", Color32::from_rgb(37, 99, 235), false);
-    draw_screen(
+    draw_group(&painter, local_rect, local_mons, cfg.local_size, local_name, "ESTE PC", Color32::from_rgb(37, 99, 235), false);
+    draw_group(
         &painter,
         remote_rect,
+        &cfg.remote_monitors,
+        cfg.remote_size,
         remote_name,
-        &res(cfg.remote_size),
         "OUTRO PC",
         Color32::from_rgb(22, 163, 74),
         dragging || over_remote,
@@ -92,7 +93,32 @@ fn shared_edge(l: Rect, r: Rect, side: Side) -> (Pos2, Pos2) {
     }
 }
 
-fn draw_screen(painter: &egui::Painter, rect: Rect, name: &str, res: &str, tag: &str, color: Color32, highlight: bool) {
+/// Desenha cada monitor do PC na posição real dentro de `rect` (área total).
+/// O maior leva nome e etiqueta; os outros só a resolução.
+#[allow(clippy::too_many_arguments)]
+fn draw_group(painter: &egui::Painter, rect: Rect, mons: &[Monitor], total: (u32, u32), name: &str, tag: &str, color: Color32, highlight: bool) {
+    let (bw, bh) = monitors::bounds(mons);
+    if mons.len() < 2 || bw == 0 || bh == 0 {
+        let res = match mons.first() {
+            Some(m) => format!("{} × {}", m.w, m.h),
+            None => format!("{} × {}", total.0, total.1),
+        };
+        return draw_screen(painter, rect, Some((name, tag)), &res, color, highlight);
+    }
+    let sx = rect.width() / bw as f32;
+    let sy = rect.height() / bh as f32;
+    let main = mons.iter().enumerate().max_by_key(|(_, m)| m.w as u64 * m.h as u64).map(|(i, _)| i);
+    for (i, m) in mons.iter().enumerate() {
+        let r = Rect::from_min_size(
+            rect.min + vec2(m.x as f32 * sx, m.y as f32 * sy),
+            vec2(m.w as f32 * sx, m.h as f32 * sy),
+        );
+        let label = (Some(i) == main).then_some((name, tag));
+        draw_screen(painter, r, label, &format!("{} × {}", m.w, m.h), color, highlight);
+    }
+}
+
+fn draw_screen(painter: &egui::Painter, rect: Rect, label: Option<(&str, &str)>, res: &str, color: Color32, highlight: bool) {
     let rect = rect.shrink(3.0);
     // Sombra.
     painter.rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), 12.0, Color32::from_black_alpha(90));
@@ -108,6 +134,10 @@ fn draw_screen(painter: &egui::Painter, rect: Rect, name: &str, res: &str, tag: 
 
     let c = screen.center();
     let mut big = (screen.height() * 0.16).clamp(11.0, 20.0);
+    let Some((name, tag)) = label else {
+        painter.text(c, egui::Align2::CENTER_CENTER, res, FontId::proportional(big * 0.68), Color32::from_white_alpha(190));
+        return;
+    };
     // Nome longo: diminui p/ caber na tela.
     let w = painter.layout_no_wrap(name.to_owned(), FontId::proportional(big), Color32::WHITE).size().x;
     if w > screen.width() - 16.0 {
@@ -115,7 +145,9 @@ fn draw_screen(painter: &egui::Painter, rect: Rect, name: &str, res: &str, tag: 
     }
     painter.text(c - vec2(0.0, big * 0.9), egui::Align2::CENTER_CENTER, tag, FontId::proportional(big * 0.62), Color32::from_white_alpha(170));
     painter.text(c + vec2(0.0, big * 0.15), egui::Align2::CENTER_CENTER, name, FontId::proportional(big), Color32::WHITE);
-    painter.text(c + vec2(0.0, big * 1.25), egui::Align2::CENTER_CENTER, res, FontId::proportional(big * 0.68), Color32::from_white_alpha(190));
+    if !res.is_empty() {
+        painter.text(c + vec2(0.0, big * 1.25), egui::Align2::CENTER_CENTER, res, FontId::proportional(big * 0.68), Color32::from_white_alpha(190));
+    }
 }
 
 fn side_from_pointer(p: Pos2, local: Rect) -> (Side, f32) {

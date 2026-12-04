@@ -18,6 +18,7 @@ mod inject_portal;
 #[cfg(windows)]
 mod inject_windows;
 mod keymap;
+mod monitors;
 mod protocol;
 mod secure;
 mod server;

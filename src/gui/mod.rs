@@ -48,13 +48,18 @@ pub struct App {
     peer: Option<String>,
     logo: Option<egui::TextureHandle>,
     local_ip: Option<String>,
+    local_monitors: Vec<crate::monitors::Monitor>,
     copied_at: Option<Instant>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     frames: u32,
 }
 
 impl App {
-    pub fn new(cfg: Config, ctx: egui::Context) -> Self {
+    pub fn new(mut cfg: Config, ctx: egui::Context) -> Self {
+        let local_monitors = crate::monitors::detect();
+        if !local_monitors.is_empty() {
+            cfg.local_size = crate::monitors::bounds(&local_monitors);
+        }
         theme::apply(&ctx);
         let logo = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png")).ok().map(|i| {
             let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
@@ -72,6 +77,7 @@ impl App {
             peer: None,
             logo,
             local_ip: local_ip(),
+            local_monitors,
             copied_at: None,
             frames: 0,
         }
@@ -304,7 +310,7 @@ impl App {
         card().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_height((ui.available_height() - 40.0).max(200.0));
-            layout::show(ui, &mut self.cfg, &local_name, &remote_name);
+            layout::show(ui, &mut self.cfg, &self.local_monitors, &local_name, &remote_name);
         });
         ui.label(RichText::new(format!(
             "A tela remota está {} desta. Leve o cursor por essa borda para trocar de PC.",
@@ -342,7 +348,7 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section(ui, "Avançado");
-                setting_row(ui, "Resolução deste PC", "Detectada ao iniciar. Ajuste só se a troca de tela errar a posição.", |ui| {
+                setting_row(ui, "Área total dos monitores", "Soma de todos os monitores deste PC. Detectada sozinha; ajuste só se a troca de tela errar a posição.", |ui| {
                     ui.add(egui::DragValue::new(&mut self.cfg.local_size.1).range(240..=16384).speed(0.0));
                     ui.label(RichText::new("×").color(MUTED));
                     ui.add(egui::DragValue::new(&mut self.cfg.local_size.0).range(320..=16384).speed(0.0));
@@ -390,7 +396,7 @@ impl App {
 
 /// Campos que exigem reiniciar o worker p/ valer.
 fn same_runtime(a: &Config, b: &Config) -> bool {
-    let strip = |c: &Config| Config { local_size: (0, 0), remote_size: (0, 0), ..c.clone() };
+    let strip = |c: &Config| Config { local_size: (0, 0), remote_size: (0, 0), remote_monitors: Vec::new(), ..c.clone() };
     strip(a) == strip(b)
 }
 
@@ -428,8 +434,12 @@ fn local_ip() -> Option<String> {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let (status, local, remote, peer) =
-            self.shared.read(|s| (s.status.clone(), s.local_size, s.remote_size, s.peer.clone()));
+        let (status, local, remote, peer, remote_mons) = self
+            .shared
+            .read(|s| (s.status.clone(), s.local_size, s.remote_size, s.peer.clone(), s.remote_monitors.clone()));
+        if let Some(m) = remote_mons {
+            self.cfg.remote_monitors = m;
+        }
         if !status.is_empty() {
             self.status = status;
         }

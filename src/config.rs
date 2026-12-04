@@ -52,6 +52,8 @@ pub struct Config {
     pub local_size: (u32, u32),
     /// Resolução remota (recebida no Hello; valor padrão até conectar).
     pub remote_size: (u32, u32),
+    /// Monitores do outro PC (recebidos no Hello).
+    pub remote_monitors: Vec<crate::monitors::Monitor>,
 }
 
 impl Default for Config {
@@ -69,6 +71,7 @@ impl Default for Config {
             share_clipboard: true,
             local_size: (1920, 1080),
             remote_size: (1920, 1080),
+            remote_monitors: Vec::new(),
         }
     }
 }

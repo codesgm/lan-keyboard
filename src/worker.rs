@@ -10,6 +10,7 @@ pub struct SharedState {
     pub status: String,
     pub local_size: Option<(u32, u32)>,
     pub remote_size: Option<(u32, u32)>,
+    pub remote_monitors: Option<Vec<crate::monitors::Monitor>>,
     /// Nome do outro PC enquanto conectado.
     pub peer: Option<String>,
 }

@@ -114,7 +114,8 @@ async fn session(
         .await
         .context("timeout")?;
     match first {
-        Ok(Msg::Hello { version, host, .. }) => {
+        Ok(Msg::Hello { version, host, screen, monitors }) => {
+            shared.update(|s| { s.remote_size = Some(screen); s.remote_monitors = Some(monitors); });
             anyhow::ensure!(version == PROTOCOL_VERSION, "versão do servidor {version} ≠ {PROTOCOL_VERSION}");
             shared.update(|s| s.peer = Some(host.clone()));
             shared.status(format!("Conectado a {host}"));
@@ -126,7 +127,12 @@ async fn session(
         }
         Err(e) => return Err(e),
     }
-    let hello = Msg::Hello { version: PROTOCOL_VERSION, host: crate::server::hostname(), screen: inj.screen() };
+    let hello = Msg::Hello {
+        version: PROTOCOL_VERSION,
+        host: crate::server::hostname(),
+        screen: inj.screen(),
+        monitors: crate::monitors::detect(),
+    };
     writer.write_all(&sealer.seal(&hello)?).await?;
 
     let mut st = State {

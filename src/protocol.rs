@@ -1,7 +1,7 @@
 use crate::config::Side;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Button {
@@ -14,7 +14,8 @@ pub enum Button {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Msg {
-    Hello { version: u32, host: String, screen: (u32, u32) },
+    /// `monitors`: posição/tamanho de cada monitor (p/ desenhar na aba Telas).
+    Hello { version: u32, host: String, screen: (u32, u32), monitors: Vec<crate::monitors::Monitor> },
     /// Movimento relativo em pixels lógicos do servidor.
     MouseMove { dx: f32, dy: f32 },
     MouseButton { button: Button, down: bool },

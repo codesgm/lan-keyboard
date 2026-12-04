@@ -93,7 +93,7 @@ async fn start_capture(side: Side) -> anyhow::Result<CaptureHandle> {
 }
 
 enum ClientEvent {
-    Connected { id: u64, writer: OwnedWriteHalf, sealer: Sealer, screen: (u32, u32), host: String },
+    Connected { id: u64, writer: OwnedWriteHalf, sealer: Sealer, screen: (u32, u32), host: String, monitors: Vec<crate::monitors::Monitor> },
     Msg { id: u64, msg: Msg },
     Gone { id: u64 },
 }
@@ -163,7 +163,12 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
     let limiter = Arc::new(Mutex::new(Limiter::default()));
-    let hello = Msg::Hello { version: PROTOCOL_VERSION, host: hostname(), screen: (desktop.w as u32, desktop.h as u32) };
+    let hello = Msg::Hello {
+        version: PROTOCOL_VERSION,
+        host: hostname(),
+        screen: (desktop.w as u32, desktop.h as u32),
+        monitors: crate::monitors::detect(),
+    };
     let release = |along: f32| {
         let _ = cmds.send(CapCmd::Release { along });
     };
@@ -189,11 +194,11 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                 tokio::spawn(handle_client(next_id, sock, ctx_tx.clone(), cfg.pin.clone(), hello.clone(), limiter.clone()));
             }
             Some(ev) = ctx_rx.recv() => match ev {
-                ClientEvent::Connected { id, writer, sealer, screen, host } => {
+                ClientEvent::Connected { id, writer, sealer, screen, host, monitors } => {
                     if let Some(along) = captured.take() {
                         release(along);
                     }
-                    shared.update(|s| { s.remote_size = Some(screen); s.peer = Some(host.clone()); });
+                    shared.update(|s| { s.remote_size = Some(screen); s.remote_monitors = Some(monitors); s.peer = Some(host.clone()); });
                     shared.status(format!("Conectado: {host} ({}x{})", screen.0, screen.1));
                     client = Some(Client { id, writer, sealer, screen });
                 }
@@ -316,12 +321,12 @@ async fn handle_client(
         let frame = sealer.seal(&hello)?;
         writer.write_all(&frame).await?;
         match opener.read(&mut reader).await? {
-            Msg::Hello { version, host, screen } if version == PROTOCOL_VERSION => Ok((sealer, opener, host, screen)),
+            Msg::Hello { version, host, screen, monitors } if version == PROTOCOL_VERSION => Ok((sealer, opener, host, screen, monitors)),
             Msg::Hello { version, .. } => anyhow::bail!("versão do cliente {version} ≠ {PROTOCOL_VERSION}"),
             other => anyhow::bail!("esperava Hello, veio {other:?}"),
         }
     };
-    let (sealer, mut opener, host, screen) = match tokio::time::timeout(Duration::from_secs(5), auth).await {
+    let (sealer, mut opener, host, screen, monitors) = match tokio::time::timeout(Duration::from_secs(5), auth).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             log::warn!("cliente {id} recusado: {e:#}");
@@ -334,7 +339,7 @@ async fn handle_client(
             return;
         }
     };
-    if tx.send(ClientEvent::Connected { id, writer, sealer, screen, host }).await.is_err() {
+    if tx.send(ClientEvent::Connected { id, writer, sealer, screen, host, monitors }).await.is_err() {
         return;
     }
     loop {
