@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "lan-keyboard"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2153,6 +2153,7 @@ dependencies = [
  "tokio",
  "toml",
  "windows",
+ "windows-core",
  "winresource",
  "x11rb",
 ]

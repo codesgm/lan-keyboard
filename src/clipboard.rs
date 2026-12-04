@@ -38,6 +38,9 @@ pub enum Remote {
     Text(String),
     Files(Vec<PathBuf>),
     Image { w: usize, h: usize, rgba: Vec<u8> },
+    /// Windows: arquivos virtuais (o Explorer lê do outro PC ao colar).
+    #[cfg(windows)]
+    Virtual(crate::vclip_windows::Files),
 }
 
 #[derive(Clone)]
@@ -144,6 +147,8 @@ fn run(tx: mpsc::UnboundedSender<Local>, set_rx: std_mpsc::Receiver<Remote>, fil
     ours.extend(crate::vfs::mount_dir());
     let mut last: Option<u64> = None;
     let mut image_guard: Option<Instant> = None;
+    #[cfg(windows)]
+    let mut vclip: Option<crate::vclip_windows::VClip> = None;
     loop {
         loop {
             match set_rx.try_recv() {
@@ -172,6 +177,20 @@ fn run(tx: mpsc::UnboundedSender<Local>, set_rx: std_mpsc::Receiver<Remote>, fil
                     let img = arboard::ImageData { width: w, height: h, bytes: rgba.into() };
                     if let Err(e) = cb.set_image(img) {
                         log::warn!("clipboard: falha ao colocar imagem: {e}");
+                    }
+                }
+                #[cfg(windows)]
+                Ok(Remote::Virtual(files)) => {
+                    // Não sai nada em CF_HDROP/texto/imagem: a releitura local não ecoa.
+                    last = None;
+                    if vclip.is_none() {
+                        match crate::vclip_windows::VClip::start() {
+                            Ok(v) => vclip = Some(v),
+                            Err(e) => log::warn!("clipboard: arquivos virtuais indisponíveis: {e:#}"),
+                        }
+                    }
+                    if let Some(v) = &vclip {
+                        v.set(files);
                     }
                 }
                 Err(std_mpsc::TryRecvError::Empty) => break,

@@ -11,16 +11,21 @@ use crate::protocol::{Chunk, Msg, Offer};
 use crate::secure::Sealer;
 use crate::xfer::{DataConn, sanitize};
 use anyhow::Context as _;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OnceCell, mpsc, oneshot};
 
-/// Maior trecho por pedido.
+/// Maior trecho por pedido (= bloco do cache).
 pub const MAX_READ: u32 = 256 << 10;
+pub const BLOCK: u64 = MAX_READ as u64;
+/// Blocos à frente pedidos em paralelo (leitura sequencial).
+const PREFETCH: u64 = 12;
+/// Teto do cache por oferta: 32 blocos de 256 KiB = 8 MiB.
+const MAX_BLOCKS: usize = 32;
 const REQ_TIMEOUT: Duration = Duration::from_secs(30);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Quem serve encerra se ninguém pedir nada por esse tempo.
@@ -267,3 +272,89 @@ impl Remote {
         Ok(data)
     }
 }
+
+// ------------------------------------------------------------ cache de leitura
+
+type Block = Arc<OnceCell<Result<Arc<Vec<u8>>, String>>>;
+
+/// Uma oferta montada: conexão + cache.
+pub struct Reader {
+    pub remote: Arc<Remote>,
+    blocks: Mutex<(HashMap<(u32, u64), Block>, VecDeque<(u32, u64)>)>,
+}
+
+impl Reader {
+    pub fn new(remote: Remote) -> Arc<Self> {
+        Arc::new(Self { remote: Arc::new(remote), blocks: Mutex::new((HashMap::new(), VecDeque::new())) })
+    }
+
+    fn block(self: &Arc<Self>, rt: &tokio::runtime::Handle, entry: u32, b: u64) -> Block {
+        let mut g = self.blocks.lock().unwrap();
+        if let Some(c) = g.0.get(&(entry, b)) {
+            return c.clone();
+        }
+        let cell: Block = Arc::new(OnceCell::new());
+        g.0.insert((entry, b), cell.clone());
+        g.1.push_back((entry, b));
+        while g.1.len() > MAX_BLOCKS {
+            if let Some(k) = g.1.pop_front() {
+                g.0.remove(&k);
+            }
+        }
+        drop(g);
+        // Busca já (prefetch); quem precisar espera a mesma célula.
+        let (me, c) = (self.clone(), cell.clone());
+        rt.spawn(async move {
+            let _ = me.fill(&c, entry, b).await;
+        });
+        cell
+    }
+
+    /// Preenche o bloco (ou espera quem já está preenchendo).
+    async fn fill(&self, c: &Block, entry: u32, b: u64) -> Result<Arc<Vec<u8>>, String> {
+        let r = c
+            .get_or_init(|| async {
+                self.remote.read(entry, b * BLOCK, BLOCK as u32).await.map(Arc::new).map_err(|e| format!("{e:#}"))
+            })
+            .await
+            .clone();
+        if r.is_err() {
+            // Erro não fica em cache: a próxima leitura tenta de novo.
+            let mut g = self.blocks.lock().unwrap();
+            if g.0.get(&(entry, b)).is_some_and(|x| Arc::ptr_eq(x, c)) {
+                g.0.remove(&(entry, b));
+            }
+        }
+        r
+    }
+
+    /// Lê `len` bytes do item a partir de `off`, pedindo os próximos blocos em paralelo.
+    pub async fn read(self: &Arc<Self>, rt: &tokio::runtime::Handle, entry: u32, size: u64, off: u64, len: u32) -> Result<Vec<u8>, String> {
+        if off >= size || len == 0 {
+            return Ok(Vec::new());
+        }
+        let end = (off + len as u64).min(size);
+        let (b0, b1) = (off / BLOCK, (end - 1) / BLOCK);
+        let last = (size - 1) / BLOCK;
+        for b in b1 + 1..=(b1 + PREFETCH).min(last) {
+            let _ = self.block(rt, entry, b);
+        }
+        let mut out = Vec::with_capacity((end - off) as usize);
+        for b in b0..=b1 {
+            let cell = self.block(rt, entry, b);
+            let data = self.fill(&cell, entry, b).await?;
+            let start = if b == b0 { (off - b * BLOCK) as usize } else { 0 };
+            let stop = if b == b1 { (end - b * BLOCK) as usize } else { BLOCK as usize };
+            let stop = stop.min(data.len());
+            if start >= stop {
+                break; // arquivo menor que o anunciado
+            }
+            out.extend_from_slice(&data[start..stop]);
+            if stop < BLOCK as usize && b < b1 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+

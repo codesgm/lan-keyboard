@@ -25,6 +25,8 @@ mod server;
 mod switch;
 #[cfg(windows)]
 mod win_util;
+#[cfg(windows)]
+mod vclip_windows;
 #[cfg(target_os = "linux")]
 mod vfs;
 mod worker;

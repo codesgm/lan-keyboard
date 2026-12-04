@@ -53,12 +53,13 @@ pub fn staging_root() -> Option<PathBuf> {
     dirs::cache_dir().map(|d| d.join("lan-keyboard").join("clip"))
 }
 
-/// Onde montar a pasta virtual neste SO.
+/// Linux: onde montar a pasta virtual. Windows: `Some` liga os arquivos
+/// virtuais do Explorer (o caminho não é usado). `None` = baixar antes de colar.
 pub fn vfs_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     return crate::vfs::mount_dir();
     #[cfg(not(target_os = "linux"))]
-    None
+    staging_root()
 }
 
 #[derive(Clone)]
@@ -440,9 +441,10 @@ impl Actor {
         matches!(self.vfs, VfsState::Ready(_))
     }
 
+    /// Windows: arquivos virtuais no clipboard (sempre disponível).
     #[cfg(not(target_os = "linux"))]
     fn vfs_ready(&mut self) -> bool {
-        false
+        cfg!(windows) && self.vfs_dir.is_some()
     }
 
     fn unmount_all(&mut self) {
@@ -519,8 +521,21 @@ impl Actor {
                 Err(e) => self.note(format!("falha na pasta virtual: {e:#}")),
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        drop((remote, offer));
+        #[cfg(windows)]
+        {
+            if let Some(c) = &self.clip {
+                let files = crate::vclip_windows::Files {
+                    reader: crate::remote::Reader::new(remote),
+                    rt: tokio::runtime::Handle::current(),
+                };
+                c.set(Remote::Virtual(files));
+            }
+            let what = match offer.names.as_slice() {
+                [one] => one.clone(),
+                many => plural(many.len(), "item", "itens"),
+            };
+            self.note(format!("{what} ({}) pronto para colar; a cópia vai direto do outro PC", human(offer.total)));
+        }
     }
 
     /// Cliente: servidor quer a nossa oferta.

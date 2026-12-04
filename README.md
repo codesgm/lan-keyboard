@@ -77,7 +77,7 @@ As configurações ficam em `~/.config/lan-keyboard/config.toml` (Ubuntu) e `%AP
 - **Clipboard compartilhado**: tudo que você copia é enviado ao outro PC, criptografado. Desligue se não quiser que senhas copiadas passem para o outro PC.
 - **Arquivos, pastas e imagens**:
   - **Colar no Ubuntu**: logo depois de copiar no outro PC, os arquivos já estão no clipboard do Ubuntu. Ao colar (Ctrl+V no GNOME Files), a cópia vai direto do outro PC para a pasta onde você colou, com a janela de progresso do próprio GNOME. Nada é baixado antes de colar e nada fica guardado em outra pasta. Funciona por uma pasta virtual só de leitura (`~/.cache/lan-keyboard/remote`, FUSE) que lê do outro PC sob demanda; a memória fica em torno de 30 MB, seja qual for o tamanho.
-  - **Colar no Windows** (ainda): o conteúdo é baixado para `%LOCALAPPDATA%\lan-keyboard\clip` quando o cursor chega no Windows, com o progresso na aba Conexão; quando termina, aperte Ctrl+V no Explorer. A cópia direta para a pasta de destino no Windows é o próximo passo.
+  - **Colar no Windows**: igual. Os arquivos entram no clipboard como "arquivos virtuais"; ao colar no Explorer, ele mesmo copia do outro PC direto para a pasta, com a janela de progresso do Windows.
   - Imagens (prints) vão inteiras para o clipboard do outro PC quando o cursor chega lá.
 - **Limite por cópia**: cópias de arquivos maiores que isso vindas do outro PC são ignoradas (padrão: 8 GB). O programa também confere se há espaço em disco antes de receber.
 - **Manter o outro PC acordado**: cada PC avisa o outro quando está em uso. Quem recebe o aviso não bloqueia nem apaga a tela. Quando você para de usar os dois, ambos entram em descanso normalmente.
@@ -139,6 +139,7 @@ cargo build --release --target x86_64-pc-windows-gnu   # .exe a partir do Linux 
 | `xfer.rs` | Ofertas de arquivos/imagens do clipboard e download (Windows, imagens) |
 | `remote.rs` | Leitura sob demanda dos arquivos do outro PC |
 | `vfs.rs` | Pasta virtual FUSE (Linux): colar copia direto do outro PC |
+| `vclip_windows.rs` | Arquivos virtuais no clipboard do Windows (Explorer lê do outro PC) |
 | `gui/` | Interface (egui) |
 
 O plano completo está em [PLANNING.md](PLANNING.md).
