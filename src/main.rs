@@ -24,6 +24,7 @@ mod switch;
 #[cfg(windows)]
 mod win_util;
 mod worker;
+mod xfer;
 
 fn main() -> eframe::Result {
     let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"));

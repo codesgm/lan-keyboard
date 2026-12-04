@@ -182,7 +182,14 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     let mut move_tick = tokio::time::interval(MOVE_FLUSH);
     move_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let awake = crate::awake::Awake::start();
-    let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
+    let mut clip = cfg.share_clipboard.then(|| crate::clipboard::ClipSync::start(cfg.share_files));
+    let (xfer, mut xfer_out) = crate::xfer::Xfer::start(
+        crate::xfer::Role::Server,
+        crate::xfer::Settings::from_config(&cfg),
+        shared.clone(),
+        clip.as_ref().map(|c| c.setter()),
+        crate::xfer::staging_root(),
+    );
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
     let limiter = Arc::new(Mutex::new(Limiter::default()));
     let hello = Msg::Hello {
@@ -202,7 +209,13 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     };
 
     shared.status(format!("Aguardando cliente na porta {}…", cfg.port));
+    let mut here_sent = None;
     loop {
+        // Arquivos copiados no cliente só são baixados quando o cursor volta para cá.
+        if here_sent != Some(captured.is_none()) {
+            here_sent = Some(captured.is_none());
+            xfer.set_here(captured.is_none());
+        }
         tokio::select! {
             acc = listener.accept() => {
                 let (sock, addr) = acc?;
@@ -213,7 +226,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                 }
                 next_id += 1;
                 log::info!("conexão de {addr}");
-                tokio::spawn(handle_client(next_id, sock, ctx_tx.clone(), cfg.pin.clone(), hello.clone(), limiter.clone()));
+                tokio::spawn(handle_client(next_id, sock, ctx_tx.clone(), cfg.pin.clone(), hello.clone(), limiter.clone(), xfer.clone()));
             }
             Some(ev) = ctx_rx.recv() => match ev {
                 ClientEvent::Connected { id, writer, sealer, screen, host, monitors } => {
@@ -222,6 +235,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     }
                     shared.update(|s| { s.remote_size = Some(screen); s.remote_monitors = Some(monitors); s.peer = Some(host.clone()); });
                     shared.status(format!("Conectado: {host} ({}x{})", screen.0, screen.1));
+                    xfer.peer_gone();
                     client = Some(Client { id, writer, sealer, screen });
                 }
                 ClientEvent::Msg { id, msg: Msg::Leave { pos, .. } } if client.as_ref().is_some_and(|c| c.id == id) => {
@@ -231,9 +245,13 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     }
                 }
                 ClientEvent::Msg { id, msg: Msg::Clipboard { text } } if client.as_ref().is_some_and(|c| c.id == id) => {
+                    xfer.remote_text();
                     if let Some(c) = &clip {
-                        c.set(text);
+                        c.set(crate::clipboard::Remote::Text(text));
                     }
+                }
+                ClientEvent::Msg { id, msg: m @ (Msg::ClipOffer(_) | Msg::ClipPull { .. }) } if client.as_ref().is_some_and(|c| c.id == id) => {
+                    xfer.peer(m);
                 }
                 ClientEvent::Msg { id, msg: Msg::Awake } if client.as_ref().is_some_and(|c| c.id == id) => {
                     if cfg.keep_awake {
@@ -242,6 +260,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                 }
                 ClientEvent::Gone { id } if client.as_ref().is_some_and(|c| c.id == id) => {
                     client = None;
+                    xfer.peer_gone();
                     if let Some(along) = captured.take() {
                         release(along);
                     }
@@ -306,9 +325,19 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     }
                 }
             }
-            text = crate::clipboard::next(&mut clip) => {
+            local = crate::clipboard::next(&mut clip) => match local {
+                crate::clipboard::Local::Text(text) => {
+                    xfer.local_text();
+                    if let Some(c) = client.as_mut() {
+                        let _ = c.send(&Msg::Clipboard { text }).await;
+                    }
+                }
+                crate::clipboard::Local::Files(p) => xfer.local(crate::xfer::Content::Files(p)),
+                crate::clipboard::Local::Image(png) => xfer.local(crate::xfer::Content::Image(png)),
+            },
+            Some(m) = xfer_out.recv() => {
                 if let Some(c) = client.as_mut() {
-                    let _ = c.send(&Msg::Clipboard { text }).await;
+                    let _ = c.send(&m).await;
                 }
             }
             _ = heartbeat.tick() => {
@@ -327,6 +356,11 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     }
 }
 
+enum First {
+    Control { sealer: Sealer, opener: secure::Opener, host: String, screen: (u32, u32), monitors: Vec<crate::monitors::Monitor> },
+    Data { sealer: Sealer, opener: secure::Opener, id: u64, push: bool },
+}
+
 async fn handle_client(
     id: u64,
     sock: TcpStream,
@@ -334,6 +368,7 @@ async fn handle_client(
     pin: String,
     hello: Msg,
     limiter: Arc<Mutex<Limiter>>,
+    xfer: crate::xfer::Xfer,
 ) {
     let _ = sock.set_nodelay(true);
     let (mut reader, mut writer) = sock.into_split();
@@ -343,12 +378,17 @@ async fn handle_client(
         let frame = sealer.seal(&hello)?;
         writer.write_all(&frame).await?;
         match opener.read(&mut reader).await? {
-            Msg::Hello { version, host, screen, monitors } if version == PROTOCOL_VERSION => Ok((sealer, opener, host, screen, monitors)),
-            Msg::Hello { version, .. } => anyhow::bail!("versão do cliente {version} ≠ {PROTOCOL_VERSION}"),
+            Msg::Hello { version, host, screen, monitors } if version == PROTOCOL_VERSION => {
+                Ok(First::Control { sealer, opener, host, screen, monitors })
+            }
+            Msg::DataHello { version, id, push } if version == PROTOCOL_VERSION => Ok(First::Data { sealer, opener, id, push }),
+            Msg::Hello { version, .. } | Msg::DataHello { version, .. } => {
+                anyhow::bail!("versão do cliente {version} ≠ {PROTOCOL_VERSION}")
+            }
             other => anyhow::bail!("esperava Hello, veio {other:?}"),
         }
     };
-    let (sealer, mut opener, host, screen, monitors) = match tokio::time::timeout(Duration::from_secs(5), auth).await {
+    let first = match tokio::time::timeout(Duration::from_secs(5), auth).await {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             log::warn!("cliente {id} recusado: {e:#}");
@@ -358,6 +398,14 @@ async fn handle_client(
         Err(_) => {
             log::warn!("cliente {id} recusado: timeout no handshake");
             limiter.lock().unwrap().fail();
+            return;
+        }
+    };
+    let (sealer, mut opener, host, screen, monitors) = match first {
+        First::Control { sealer, opener, host, screen, monitors } => (sealer, opener, host, screen, monitors),
+        First::Data { sealer, opener, id: offer, push } => {
+            log::info!("conexão de dados {id} (oferta {offer:016x}, {})", if push { "recebendo" } else { "enviando" });
+            xfer.data(offer, push, crate::xfer::DataConn { reader, writer, sealer, opener });
             return;
         }
     };

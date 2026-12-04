@@ -47,15 +47,24 @@ async fn new_injector(_cfg: &Config, shared: &Shared) -> anyhow::Result<Box<dyn 
 pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     secure::check_pin(&cfg.pin)?;
     let mut inj = new_injector(&cfg, &shared).await?;
-    let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
+    let mut clip = cfg.share_clipboard.then(|| crate::clipboard::ClipSync::start(cfg.share_files));
+    let (xfer, mut xfer_out) = crate::xfer::Xfer::start(
+        crate::xfer::Role::Client { addr: cfg.server_addr.clone(), port: cfg.port, pin: cfg.pin.clone() },
+        crate::xfer::Settings::from_config(&cfg),
+        shared.clone(),
+        clip.as_ref().map(|c| c.setter()),
+        crate::xfer::staging_root(),
+    );
     loop {
         if !inj.healthy() {
             log::warn!("injeção encerrada pelo sistema; pedindo de novo");
             inj = new_injector(&cfg, &shared).await?;
         }
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));
-        let res = session(&cfg, &shared, inj.as_mut(), &mut clip).await;
+        let res = session(&cfg, &shared, inj.as_mut(), &mut clip, &xfer, &mut xfer_out).await;
         shared.update(|s| s.peer = None);
+        xfer.set_here(false);
+        xfer.peer_gone();
         match res {
             Ok(()) => {}
             // PIN errado não melhora tentando de novo (e gasta tentativas do servidor).
@@ -95,6 +104,8 @@ async fn session(
     shared: &Shared,
     inj: &mut dyn Injector,
     clip: &mut Option<crate::clipboard::ClipSync>,
+    xfer: &crate::xfer::Xfer,
+    xfer_out: &mut tokio::sync::mpsc::UnboundedReceiver<Msg>,
 ) -> anyhow::Result<()> {
     let addr = (cfg.server_addr.trim(), cfg.port);
     let sock = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
@@ -147,7 +158,15 @@ async fn session(
     let mut hb = tokio::time::interval(Duration::from_secs(1));
     let awake = crate::awake::Awake::start();
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
+    // Ofertas de antes da reconexão não valem mais.
+    while xfer_out.try_recv().is_ok() {}
+    let mut here_sent = None;
     let res = loop {
+        // Arquivos copiados no servidor só são baixados quando o cursor chega aqui.
+        if here_sent != Some(st.active) {
+            here_sent = Some(st.active);
+            xfer.set_here(st.active);
+        }
         tokio::select! {
             msg = tokio::time::timeout(Duration::from_secs(4), opener.read(&mut reader)) => {
                 let msg = match msg {
@@ -156,9 +175,14 @@ async fn session(
                     Err(_) => break Err(anyhow::anyhow!("servidor sem heartbeat")),
                 };
                 if let Msg::Clipboard { text } = msg {
+                    xfer.remote_text();
                     if let Some(c) = clip.as_ref() {
-                        c.set(text);
+                        c.set(crate::clipboard::Remote::Text(text));
                     }
+                    continue;
+                }
+                if matches!(msg, Msg::ClipOffer(_) | Msg::ClipPull { .. }) {
+                    xfer.peer(msg);
                     continue;
                 }
                 if msg == Msg::Awake {
@@ -173,8 +197,29 @@ async fn session(
                     }
                 }
             }
-            text = crate::clipboard::next(clip) => {
-                if let Err(e) = writer.write_all(&sealer.seal(&Msg::Clipboard { text })?).await {
+            local = crate::clipboard::next(clip) => {
+                let out = match local {
+                    crate::clipboard::Local::Text(text) => {
+                        xfer.local_text();
+                        Some(Msg::Clipboard { text })
+                    }
+                    crate::clipboard::Local::Files(p) => {
+                        xfer.local(crate::xfer::Content::Files(p));
+                        None
+                    }
+                    crate::clipboard::Local::Image(png) => {
+                        xfer.local(crate::xfer::Content::Image(png));
+                        None
+                    }
+                };
+                if let Some(m) = out {
+                    if let Err(e) = writer.write_all(&sealer.seal(&m)?).await {
+                        break Err(e.into());
+                    }
+                }
+            }
+            Some(m) = xfer_out.recv() => {
+                if let Err(e) = writer.write_all(&sealer.seal(&m)?).await {
                     break Err(e.into());
                 }
             }
@@ -244,7 +289,18 @@ fn handle(msg: Msg, st: &mut State, cfg: &Config, inj: &mut dyn Injector) -> Opt
             }
             inj.key(hid, down);
         }
-        Msg::Hello { .. } | Msg::Leave { .. } | Msg::Heartbeat | Msg::Awake | Msg::Clipboard { .. } => {}
+        Msg::Hello { .. }
+        | Msg::Leave { .. }
+        | Msg::Heartbeat
+        | Msg::Awake
+        | Msg::Clipboard { .. }
+        | Msg::ClipOffer(_)
+        | Msg::ClipPull { .. }
+        | Msg::DataHello { .. }
+        | Msg::FileEntry { .. }
+        | Msg::FileChunk(_)
+        | Msg::FileDone
+        | Msg::FileAbort(_) => {}
     }
     None
 }

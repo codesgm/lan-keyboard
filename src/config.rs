@@ -46,6 +46,10 @@ pub struct Config {
     pub keep_awake: bool,
     /// Ctrl+C num PC, Ctrl+V no outro (texto).
     pub share_clipboard: bool,
+    /// Também arquivos, pastas e imagens.
+    pub share_files: bool,
+    /// Maior cópia de arquivos aceita do outro PC, em GB.
+    pub max_transfer_gb: f32,
     /// PIN compartilhado (igual nos dois PCs).
     pub pin: String,
     /// Resolução local (detectada ou manual).
@@ -69,6 +73,8 @@ impl Default for Config {
             pin: crate::secure::random_pin(),
             keep_awake: true,
             share_clipboard: true,
+            share_files: true,
+            max_transfer_gb: 8.0,
             local_size: (1920, 1080),
             remote_size: (1920, 1080),
             remote_monitors: Vec::new(),

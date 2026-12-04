@@ -287,12 +287,37 @@ impl App {
             self.start();
         }
         ui.add_space(2.0);
+        self.transfer_card(ui);
         ui.horizontal_wrapped(|ui| {
             let k = self.kind();
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.0, k.color());
             ui.label(RichText::new(&self.status).color(if k == Kind::Err { RED } else { MUTED }));
         });
+    }
+
+    fn transfer_card(&mut self, ui: &mut egui::Ui) {
+        let (t, note) = self.shared.read(|s| (s.transfer.clone(), s.transfer_note.clone()));
+        if let Some(t) = t {
+            card().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let verb = if t.sending { "Enviando" } else { "Recebendo" };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{verb} {}", t.label)).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} de {}", crate::xfer::human(t.done), crate::xfer::human(t.total)))
+                                .color(MUTED),
+                        );
+                    });
+                });
+                let frac = if t.total == 0 { 1.0 } else { t.done as f32 / t.total as f32 };
+                ui.add(egui::ProgressBar::new(frac).desired_height(8.0).fill(ACCENT));
+            });
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        } else if let Some(n) = note {
+            ui.label(RichText::new(format!("📋  {n}")).small().color(MUTED));
+        }
     }
 
     fn layout_page(&mut self, ui: &mut egui::Ui) {
@@ -336,8 +361,25 @@ impl App {
             card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 section(ui, "Recursos");
-                setting_row(ui, "Clipboard compartilhado", "Ctrl+C num PC, Ctrl+V no outro (texto).", |ui| {
+                setting_row(ui, "Clipboard compartilhado", "Ctrl+C num PC, Ctrl+V no outro.", |ui| {
                     toggle(ui, &mut self.cfg.share_clipboard);
+                });
+                ui.add_space(4.0);
+                ui.add_enabled_ui(self.cfg.share_clipboard, |ui| {
+                    setting_row(
+                        ui,
+                        "Arquivos, pastas e imagens",
+                        "Copiados no gerenciador de arquivos ou prints. Só são transferidos quando o cursor chega no outro PC.",
+                        |ui| {
+                            toggle(ui, &mut self.cfg.share_files);
+                        },
+                    );
+                    ui.add_space(4.0);
+                    ui.add_enabled_ui(self.cfg.share_files, |ui| {
+                        setting_row(ui, "Limite por cópia", "Cópias maiores que isso vindas do outro PC são ignoradas.", |ui| {
+                            ui.add(egui::DragValue::new(&mut self.cfg.max_transfer_gb).range(0.1..=1000.0).speed(0.1).suffix(" GB"));
+                        });
+                    });
                 });
                 ui.add_space(4.0);
                 setting_row(ui, "Manter o outro PC acordado", "Evita bloqueio e descanso de tela enquanto você usa este.", |ui| {

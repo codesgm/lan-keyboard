@@ -9,7 +9,7 @@ Um teclado e um mouse para dois PCs na mesma rede (Ubuntu e Windows). Leve o cur
 - Teclado completo, incluindo ABNT2, AltGr, Win/Super e teclas de mídia.
 - Ajuste de sensibilidade do mouse e velocidade do scroll no cliente.
 - Conexão protegida por PIN: o PIN nunca trafega na rede (SPAKE2) e todo o tráfego é criptografado (ChaCha20-Poly1305). Depois de 5 PINs errados em 1 minuto, o servidor bloqueia novas tentativas por 1 minuto.
-- Clipboard compartilhado: copie texto num PC (Ctrl+C) e cole no outro (Ctrl+V), entre Ubuntu e Windows.
+- Clipboard compartilhado: copie num PC (Ctrl+C) e cole no outro (Ctrl+V), entre Ubuntu e Windows. Funciona com texto, imagens (prints) e arquivos ou pastas copiados no gerenciador de arquivos, de qualquer tamanho.
 - Mantém o outro PC acordado: enquanto você usa um PC, o outro não bloqueia nem entra em descanso de tela.
 - Reconecta sozinho se a rede cair.
 - `Ctrl+Alt+Pause` devolve o controle ao PC local a qualquer momento.
@@ -75,6 +75,8 @@ As configurações ficam em `~/.config/lan-keyboard/config.toml` (Ubuntu) e `%AP
 
 - **Sensibilidade do mouse / velocidade do scroll**: valem no cliente, de 0,25x a 3x.
 - **Clipboard compartilhado**: tudo que você copia é enviado ao outro PC, criptografado. Desligue se não quiser que senhas copiadas passem para o outro PC.
+- **Arquivos, pastas e imagens**: ao copiar, só a lista de nomes vai para o outro PC. O conteúdo só é transferido quando você leva o cursor para lá, então copiar e colar no mesmo PC não gasta rede nem disco. A transferência usa uma conexão separada (o mouse não engasga), vai do disco para o disco em pedaços de 64 KB (a memória não cresce com o tamanho do arquivo) e o progresso aparece na aba Conexão. Os arquivos recebidos ficam numa pasta temporária (`~/.cache/lan-keyboard/clip` ou `%LOCALAPPDATA%\lan-keyboard\clip`), limpa a cada início do programa; ao colar, o gerenciador de arquivos copia de lá para o destino.
+- **Limite por cópia**: cópias de arquivos maiores que isso vindas do outro PC são ignoradas (padrão: 8 GB). O programa também confere se há espaço em disco antes de receber.
 - **Manter o outro PC acordado**: cada PC avisa o outro quando está em uso. Quem recebe o aviso não bloqueia nem apaga a tela. Quando você para de usar os dois, ambos entram em descanso normalmente.
 
 ## Modo sem interface
@@ -91,7 +93,8 @@ Usa a config salva. Útil para iniciar junto com o sistema.
 - Janelas abertas como administrador no Windows só recebem input se o `lan-keyboard` também rodar como administrador.
 - Com o Windows como servidor, o cursor fica parado no centro da tela enquanto você controla o outro PC.
 - O GNOME pede permissão de captura toda vez que o servidor inicia no Ubuntu. Como cliente, pede permissão de controle remoto na primeira vez.
-- O clipboard compartilha só texto (até 4 MB). Imagens e arquivos ainda não.
+- Texto no clipboard vai até 4 MB; imagens até 8192×8192.
+- Arquivos e pastas: links simbólicos não são copiados. Recortar (Ctrl+X) funciona como copiar: o original não é apagado.
 
 ## Problemas comuns
 
@@ -129,7 +132,8 @@ cargo build --release --target x86_64-pc-windows-gnu   # .exe a partir do Linux 
 | `inject_portal.rs` / `inject_windows.rs` | Injeção (portal RemoteDesktop + libei / SendInput) |
 | `keymap.rs` | Tradução de teclas: código Linux ↔ USB HID ↔ scancode do Windows |
 | `awake.rs` | Manter o outro PC acordado |
-| `clipboard.rs` | Clipboard compartilhado |
+| `clipboard.rs` | Clipboard compartilhado (texto, arquivos, imagens) |
+| `xfer.rs` | Transferência de arquivos e imagens do clipboard |
 | `gui/` | Interface (egui) |
 
 O plano completo está em [PLANNING.md](PLANNING.md).

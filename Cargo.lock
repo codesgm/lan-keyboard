@@ -2102,7 +2102,7 @@ dependencies = [
 
 [[package]]
 name = "lan-keyboard"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2117,6 +2117,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "percent-encoding",
  "reis",
  "serde",
  "sha2 0.11.1",

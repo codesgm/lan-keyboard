@@ -13,6 +13,18 @@ pub struct SharedState {
     pub remote_monitors: Option<Vec<crate::monitors::Monitor>>,
     /// Nome do outro PC enquanto conectado.
     pub peer: Option<String>,
+    /// Transferência de arquivos em andamento.
+    pub transfer: Option<TransferInfo>,
+    /// Último aviso sobre arquivos do clipboard.
+    pub transfer_note: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransferInfo {
+    pub sending: bool,
+    pub label: String,
+    pub done: u64,
+    pub total: u64,
 }
 
 #[derive(Clone)]
@@ -73,7 +85,10 @@ impl Worker {
                     r = run(cfg, shared.clone()) => r,
                     _ = rx => Ok(()),
                 };
-                shared.update(|s| s.peer = None);
+                shared.update(|s| {
+                    s.peer = None;
+                    s.transfer = None;
+                });
                 match res {
                     Ok(()) => shared.status("Parado"),
                     Err(e) => shared.status(format!("Erro: {e:#}")),
