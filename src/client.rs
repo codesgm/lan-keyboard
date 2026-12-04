@@ -23,22 +23,33 @@ pub trait Injector: Send {
 }
 
 #[cfg(windows)]
-fn new_injector(_cfg: &Config) -> anyhow::Result<Box<dyn Injector>> {
+async fn new_injector(_cfg: &Config, _shared: &Shared) -> anyhow::Result<Box<dyn Injector>> {
     Ok(Box::new(crate::inject_windows::WinInjector::new()))
 }
 
+/// Linux: uinput. Portal RemoteDesktop só com `LANKB_PORTAL=1` (experimental).
 #[cfg(target_os = "linux")]
-fn new_injector(cfg: &Config) -> anyhow::Result<Box<dyn Injector>> {
+async fn new_injector(cfg: &Config, shared: &Shared) -> anyhow::Result<Box<dyn Injector>> {
     if std::env::var_os("LANKB_SIM").is_some() {
         log::warn!("LANKB_SIM: cliente simulado (só loga eventos)");
         return Ok(Box::new(LogInjector { x: 960, y: 540 }));
     }
-    Ok(Box::new(crate::inject_linux::LinuxInjector::new(cfg.local_size)?))
+    // Experimental, desligado por padrão: travou o input numa sessão de teste.
+    if std::env::var_os("LANKB_PORTAL").is_some() {
+        shared.status("Pedindo permissão de controle remoto ao GNOME…");
+        match crate::inject_portal::PortalInjector::start().await {
+            Ok(inj) => return Ok(Box::new(inj)),
+            Err(e) => log::warn!("portal RemoteDesktop falhou ({e:#}); tentando uinput"),
+        }
+    }
+    crate::inject_linux::LinuxInjector::new(cfg.local_size)
+        .map(|i| Box::new(i) as Box<dyn Injector>)
+        .context("sem acesso a /dev/uinput (veja o README, passo 2)")
 }
 
 pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     secure::check_pin(&cfg.pin)?;
-    let mut inj = new_injector(&cfg)?;
+    let mut inj = new_injector(&cfg, &shared).await?;
     let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     loop {
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));

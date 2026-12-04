@@ -13,6 +13,8 @@ mod desktop_entry;
 mod gui;
 #[cfg(target_os = "linux")]
 mod inject_linux;
+#[cfg(target_os = "linux")]
+mod inject_portal;
 #[cfg(windows)]
 mod inject_windows;
 mod keymap;
