@@ -52,11 +52,14 @@ pub struct App {
     copied_at: Option<Instant>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     frames: u32,
+    update: std::sync::Arc<std::sync::Mutex<UpdateState>>,
+    update_done: Option<std::sync::mpsc::Receiver<std::path::PathBuf>>,
     title: String,
 }
 
 impl App {
     pub fn new(mut cfg: Config, ctx: egui::Context) -> Self {
+        let ctx_for_update = ctx.clone();
         let local_monitors = crate::monitors::detect();
         if !local_monitors.is_empty() {
             cfg.local_size = crate::monitors::bounds(&local_monitors);
@@ -81,6 +84,8 @@ impl App {
             local_monitors,
             copied_at: None,
             frames: 0,
+            update: start_update_check(ctx_for_update),
+            update_done: None,
             title: "lan-keyboard".into(),
         }
     }
@@ -185,6 +190,7 @@ impl App {
         }
         ui.add_space(14.0);
         self.sidebar_transfer(ui);
+        self.sidebar_update(ui);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(16.0);
             status_pill(ui, self.kind().color(), &self.short_status());
@@ -347,6 +353,82 @@ impl App {
         }
     }
 
+    fn sidebar_update(&mut self, ui: &mut egui::Ui) {
+        let st = self.update.lock().unwrap().clone();
+        let Some(avail) = st.available.clone() else { return };
+        Frame::new()
+            .fill(ACCENT.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.5)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.label(RichText::new(format!("Nova versão v{}", avail.version)).small().strong());
+                match &st.phase {
+                    crate::update::Phase::Downloading { done, total } => {
+                        let f = if *total == 0 { 0.0 } else { *done as f32 / *total as f32 };
+                        ui.add(egui::ProgressBar::new(f).desired_height(6.0).fill(ACCENT).corner_radius(3));
+                        ui.label(RichText::new("Baixando…").small().color(MUTED));
+                    }
+                    phase => {
+                        if let crate::update::Phase::Failed(e) = phase {
+                            ui.label(RichText::new(e).small().color(RED));
+                        }
+                        let busy = self.shared.read(|s| s.transfer.is_some());
+                        let b = ui.add_enabled(!busy, egui::Button::new(RichText::new("⬇  Atualizar").strong()));
+                        let b = if busy { b.on_disabled_hover_text("Espere a transferência de arquivos terminar") } else { b };
+                        if b.clicked() {
+                            self.run_update(ui.ctx().clone(), avail.clone());
+                        }
+                    }
+                }
+            });
+        ui.add_space(8.0);
+    }
+
+    fn run_update(&mut self, ctx: egui::Context, avail: crate::update::Available) {
+        let st = self.update.clone();
+        st.lock().unwrap().phase = crate::update::Phase::Downloading { done: 0, total: 0 };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = crate::update::install(&avail, |done, total| {
+                st.lock().unwrap().phase = crate::update::Phase::Downloading { done, total };
+                ctx.request_repaint();
+            });
+            match r {
+                Ok(exe) => {
+                    let _ = tx.send(exe);
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    log::warn!("atualização falhou: {e:#}");
+                    st.lock().unwrap().phase = crate::update::Phase::Failed(format!("{e:#}"));
+                    ctx.request_repaint();
+                }
+            }
+        });
+        self.update_done = Some(rx);
+    }
+
+    /// Instalada: para tudo (solta captura, desmonta pasta virtual) e reabre.
+    fn finish_update(&mut self) {
+        let Some(rx) = &self.update_done else { return };
+        let Ok(exe) = rx.try_recv() else { return };
+        self.update_done = None;
+        let was_running = self.running();
+        self.stop();
+        if was_running {
+            // A versão nova inicia sozinha se este estava rodando.
+            self.cfg.auto_start = true;
+        }
+        self.save_now();
+        match crate::update::relaunch(&exe) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => self.update.lock().unwrap().phase = crate::update::Phase::Failed(format!("reabrir falhou: {e:#}")),
+        }
+    }
+
     /// Barra compacta na barra lateral: aparece em qualquer aba.
     fn sidebar_transfer(&self, ui: &mut egui::Ui) {
         let Some(t) = self.shared.read(|s| s.transfer.clone()) else { return };
@@ -504,6 +586,28 @@ impl App {
     }
 }
 
+#[derive(Clone)]
+struct UpdateState {
+    available: Option<crate::update::Available>,
+    phase: crate::update::Phase,
+}
+
+/// Consulta o GitHub uma vez ao abrir (em segundo plano; falha = silêncio).
+fn start_update_check(ctx: egui::Context) -> std::sync::Arc<std::sync::Mutex<UpdateState>> {
+    let st = std::sync::Arc::new(std::sync::Mutex::new(UpdateState { available: None, phase: crate::update::Phase::Idle }));
+    let s2 = st.clone();
+    std::thread::spawn(move || match crate::update::check() {
+        Ok(Some(a)) => {
+            log::info!("nova versão disponível: {}", a.version);
+            s2.lock().unwrap().available = Some(a);
+            ctx.request_repaint();
+        }
+        Ok(None) => {}
+        Err(e) => log::info!("não deu para verificar atualizações: {e:#}"),
+    });
+    st
+}
+
 fn duration(secs: u64) -> String {
     match secs {
         0..=59 => format!("{secs}s"),
@@ -563,6 +667,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.cfg.auto_start && self.worker.is_none() {
+            self.cfg.auto_start = false;
+            self.start();
+        }
         let (status, local, remote, peer, remote_mons) = self
             .shared
             .read(|s| (s.status.clone(), s.local_size, s.remote_size, s.peer.clone(), s.remote_monitors.clone()));
@@ -598,6 +706,7 @@ impl eframe::App for App {
                     Tab::Settings => self.settings_page(ui),
                 }
             });
+        self.finish_update();
         self.autosave(ui.ctx());
         self.update_title(ui.ctx());
         #[cfg(debug_assertions)]

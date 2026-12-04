@@ -9,16 +9,19 @@ arboard = { version = "3.7", default-features = false, features = ["image-data"]
 bincode = "1"
 chacha20poly1305 = "0.11.0"
 dirs = "7.0.0"
+ed25519-dalek = "2"
 eframe = "0.37.0"
 env_logger = "0.11.11"
 getrandom = "0.4.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4.35"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11.1"
 spake2 = "0.4.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal", "fs"] }
 toml = "1.2.1"
+ureq = { version = "3", features = ["json"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", features = ["input_capture", "inhibit", "remote_desktop", "screencast"] }

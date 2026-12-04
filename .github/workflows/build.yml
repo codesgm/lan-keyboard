@@ -48,9 +48,35 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
-      - name: Release (tags v*)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # Assina os binários (ed25519) e publica a release. O app só instala
+  # atualizações com assinatura válida da chave pública embutida (src/update.rs).
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: ${{ matrix.asset }}
+          path: dist
+          merge-multiple: true
+
+      - name: Sign
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_SIGNING_KEY}" ]; then
+            echo "::error::secret RELEASE_SIGNING_KEY não configurado"; exit 1
+          fi
+          umask 077
+          printf '%s\n' "${RELEASE_SIGNING_KEY}" > key.pem
+          for f in dist/lan-keyboard-linux-x64 dist/lan-keyboard-windows-x64.exe; do
+            openssl pkeyutl -sign -rawin -inkey key.pem -in "$f" -out "$f.sig"
+            test "$(stat -c %s "$f.sig")" -eq 64
+          done
+          rm -f key.pem
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
           generate_release_notes: true

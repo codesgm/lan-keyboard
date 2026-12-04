@@ -13,6 +13,7 @@ Um teclado e um mouse para dois PCs na mesma rede (Ubuntu e Windows). Leve o cur
 - Mantém o outro PC acordado: enquanto você usa um PC, o outro não bloqueia nem entra em descanso de tela.
 - Reconecta sozinho se a rede cair.
 - `Ctrl+Alt+Pause` devolve o controle ao PC local a qualquer momento.
+- Atualização pelo próprio app: ao abrir, ele avisa quando há versão nova e atualiza com um clique. Só instala binários com assinatura válida (ed25519).
 
 ## Requisitos
 
@@ -120,7 +121,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo run --release
 ```
 
-Para publicar uma versão nova: `git tag v0.2.0 && git push origin v0.2.0`. O GitHub Actions compila e anexa os binários na release.
+Para publicar uma versão nova: suba `version` no `Cargo.toml` e rode `git tag vX.Y.Z && git push origin vX.Y.Z`. O GitHub Actions compila, assina os binários com o secret `RELEASE_SIGNING_KEY` (chave ed25519 em PEM) e publica a release com os `.sig`. A chave pública correspondente fica em `src/update.rs`.
 
 ```bash
 cargo test

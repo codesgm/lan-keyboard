@@ -23,6 +23,7 @@ mod remote;
 mod secure;
 mod server;
 mod switch;
+mod update;
 #[cfg(windows)]
 mod win_util;
 #[cfg(windows)]
@@ -45,6 +46,7 @@ fn main() -> eframe::Result {
     }
     logger.init();
     let cfg = config::Config::load();
+    update::cleanup_old();
     #[cfg(target_os = "linux")]
     {
         let r = if std::env::args().any(|a| a == "--install") {

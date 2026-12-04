@@ -50,6 +50,8 @@ pub struct Config {
     pub share_files: bool,
     /// Maior cópia de arquivos aceita do outro PC, em GB.
     pub max_transfer_gb: f32,
+    /// Inicia sozinho ao abrir (usado uma vez depois de atualizar).
+    pub auto_start: bool,
     /// PIN compartilhado (igual nos dois PCs).
     pub pin: String,
     /// Resolução local (detectada ou manual).
@@ -72,6 +74,7 @@ impl Default for Config {
             scroll_speed: 1.0,
             pin: crate::secure::random_pin(),
             keep_awake: true,
+            auto_start: false,
             share_clipboard: true,
             share_files: true,
             max_transfer_gb: 8.0,
