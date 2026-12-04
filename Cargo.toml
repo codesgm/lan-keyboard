@@ -22,7 +22,6 @@ toml = "1.2.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", features = ["input_capture", "inhibit", "remote_desktop", "screencast"] }
-evdev = "0.13"
 futures-util = "0.3.34"
 libc = "0.2.191"
 reis = { version = "0.7", features = ["tokio"] }

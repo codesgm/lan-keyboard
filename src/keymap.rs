@@ -158,11 +158,6 @@ pub fn win_scancode_to_hid(sc: u16) -> Option<u16> {
     TABLE.iter().find(|e| e.2 == sc).map(|e| e.1)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub fn all_evdev() -> impl Iterator<Item = u16> {
-    TABLE.iter().map(|e| e.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

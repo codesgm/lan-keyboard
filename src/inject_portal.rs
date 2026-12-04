@@ -1,4 +1,5 @@
 //! Injeção no Linux via portal RemoteDesktop + libei (GNOME/KDE no Wayland).
+//! Eventos vão direto ao compositor (sem kernel/uinput/libinput).
 //! Só este app ganha permissão (o GNOME pergunta uma vez); sem udev nem grupos.
 //! A permissão fica salva num token em `~/.config/lan-keyboard/remote-desktop.token`.
 
@@ -83,9 +84,25 @@ async fn run(
 ) -> anyhow::Result<()> {
     let rd = RemoteDesktop::new().await.context("portal RemoteDesktop indisponível")?;
     let session = rd.create_session(CreateSessionOptions::default()).await?;
+    // Sempre fecha a sessão, mesmo com erro (não deixa o GNOME "controlado").
+    let r = body(&rd, &session, &mut cmds, ready).await;
+    match tokio::time::timeout(Duration::from_secs(1), session.close()).await {
+        Ok(Ok(())) => log::info!("sessão de controle remoto encerrada"),
+        Ok(Err(e)) => log::warn!("falha ao fechar controle remoto: {e}"),
+        Err(_) => log::warn!("timeout ao fechar controle remoto"),
+    }
+    r
+}
+
+async fn body(
+    rd: &RemoteDesktop,
+    session: &ashpd::desktop::Session<RemoteDesktop>,
+    cmds: &mut mpsc::UnboundedReceiver<Cmd>,
+    ready: &mut Option<oneshot::Sender<anyhow::Result<Area>>>,
+) -> anyhow::Result<()> {
     let token = std::fs::read_to_string(token_path()).ok();
     rd.select_devices(
-        &session,
+        session,
         SelectDevicesOptions::default()
             .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
             .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -93,7 +110,7 @@ async fn run(
     )
     .await?;
     let started = rd
-        .start(&session, None, Default::default())
+        .start(session, None, Default::default())
         .await?
         .response()
         .context("permissão de controle remoto negada")?;
@@ -102,7 +119,7 @@ async fn run(
         let _ = std::fs::write(token_path(), t);
     }
 
-    let fd = rd.connect_to_eis(&session, Default::default()).await?;
+    let fd = rd.connect_to_eis(session, Default::default()).await?;
     let stream = UnixStream::from(fd);
     stream.set_nonblocking(true)?;
     let context = ei::Context::new(stream)?;
@@ -211,6 +228,10 @@ fn now_us() -> u64 {
 }
 
 impl Injector for PortalInjector {
+    fn healthy(&self) -> bool {
+        !self.tx.is_closed()
+    }
+
     fn screen(&self) -> (u32, u32) {
         (self.area.w as u32, self.area.h as u32)
     }

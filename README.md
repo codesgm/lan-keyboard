@@ -42,22 +42,15 @@ Na primeira execução, o Firewall do Windows pergunta se libera o programa. Cli
    ```bash
    chmod +x ~/Downloads/lan-keyboard-linux-x64
    ```
-2. Dê acesso ao `/dev/uinput`. É necessário para o Ubuntu funcionar como cliente:
-   ```bash
-   echo 'KERNEL=="uinput", GROUP="input", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"' \
-     | sudo tee /etc/udev/rules.d/99-lan-keyboard.rules
-   sudo modprobe uinput && echo uinput | sudo tee /etc/modules-load.d/uinput.conf
-   sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=uinput
-   ```
-3. Se o firewall (ufw) estiver ativo e o Ubuntu for o servidor, libere a porta:
+2. Se o firewall (ufw) estiver ativo e o Ubuntu for o servidor, libere a porta:
    ```bash
    sudo ufw allow 24800/tcp
    ```
-4. Rode:
+3. Rode:
    ```bash
    ~/Downloads/lan-keyboard-linux-x64
    ```
-5. Opcional: crie o atalho no menu de apps, com ícone, para fixar na dock:
+4. Opcional: crie o atalho no menu de apps, com ícone, para fixar na dock:
    ```bash
    ~/Downloads/lan-keyboard-linux-x64 --install
    ```
@@ -97,14 +90,14 @@ Usa a config salva. Útil para iniciar junto com o sistema.
 - A tela de bloqueio, a tela de login e os pedidos de UAC do Windows não aceitam input vindo do programa.
 - Janelas abertas como administrador no Windows só recebem input se o `lan-keyboard` também rodar como administrador.
 - Com o Windows como servidor, o cursor fica parado no centro da tela enquanto você controla o outro PC.
-- O GNOME pede permissão de captura toda vez que o servidor inicia no Ubuntu.
+- O GNOME pede permissão de captura toda vez que o servidor inicia no Ubuntu. Como cliente, pede permissão de controle remoto na primeira vez.
 - O clipboard compartilha só texto (até 4 MB). Imagens e arquivos ainda não.
 
 ## Problemas comuns
 
 | Sintoma | Solução |
 |---|---|
-| `sem acesso a /dev/uinput` | Faça a etapa 2 da instalação do Ubuntu. |
+| Ubuntu como cliente não recebe teclado/mouse | Ao clicar **Iniciar**, o GNOME pergunta se permite controle remoto. Clique em **Permitir** (a janela pode abrir atrás das outras; procure no Alt+Tab). |
 | `PIN incorreto` | Copie o PIN do servidor para o cliente, clique em **Salvar** e depois em **Iniciar**. |
 | Cliente fica em "Conectando…" | Confira o IP e a porta. Confira também o firewall do servidor (ufw no Ubuntu; no Windows, permita o programa). |
 | Mouse ou teclado travado no outro PC | Aperte `Ctrl+Alt+Pause`. |
@@ -116,7 +109,7 @@ Para compilar no Ubuntu:
 
 ```bash
 sudo apt install -y build-essential pkg-config libxkbcommon-dev libwayland-dev \
-  libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libudev-dev
+  libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo run --release
 ```
@@ -133,8 +126,8 @@ cargo build --release --target x86_64-pc-windows-gnu   # .exe a partir do Linux 
 | `server.rs` / `client.rs` | Rede, troca de tela e heartbeat |
 | `secure.rs` | Handshake com PIN e criptografia |
 | `capture_linux.rs` / `capture_windows.rs` | Captura (portal InputCapture / hooks de baixo nível) |
-| `inject_linux.rs` / `inject_windows.rs` | Injeção (uinput / SendInput) |
-| `keymap.rs` | Tradução de teclas: evdev ↔ USB HID ↔ scancode do Windows |
+| `inject_portal.rs` / `inject_windows.rs` | Injeção (portal RemoteDesktop + libei / SendInput) |
+| `keymap.rs` | Tradução de teclas: código Linux ↔ USB HID ↔ scancode do Windows |
 | `awake.rs` | Manter o outro PC acordado |
 | `clipboard.rs` | Clipboard compartilhado |
 | `gui/` | Interface (egui) |

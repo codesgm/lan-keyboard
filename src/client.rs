@@ -20,6 +20,10 @@ pub trait Injector: Send {
     fn button(&mut self, b: Button, down: bool);
     fn scroll(&mut self, dx: i32, dy: i32);
     fn key(&mut self, hid: u16, down: bool);
+    /// false = o SO encerrou a injeção (ex.: permissão revogada); recriar.
+    fn healthy(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(windows)]
@@ -27,24 +31,17 @@ async fn new_injector(_cfg: &Config, _shared: &Shared) -> anyhow::Result<Box<dyn
     Ok(Box::new(crate::inject_windows::WinInjector::new()))
 }
 
-/// Linux: uinput. Portal RemoteDesktop só com `LANKB_PORTAL=1` (experimental).
+/// Linux: portal RemoteDesktop do GNOME (libei). O GNOME pergunta uma vez e
+/// só este app ganha permissão; sem sudo, udev ou grupos.
 #[cfg(target_os = "linux")]
-async fn new_injector(cfg: &Config, shared: &Shared) -> anyhow::Result<Box<dyn Injector>> {
+async fn new_injector(_cfg: &Config, shared: &Shared) -> anyhow::Result<Box<dyn Injector>> {
     if std::env::var_os("LANKB_SIM").is_some() {
         log::warn!("LANKB_SIM: cliente simulado (só loga eventos)");
         return Ok(Box::new(LogInjector { x: 960, y: 540 }));
     }
-    // Experimental, desligado por padrão: travou o input numa sessão de teste.
-    if std::env::var_os("LANKB_PORTAL").is_some() {
-        shared.status("Pedindo permissão de controle remoto ao GNOME…");
-        match crate::inject_portal::PortalInjector::start().await {
-            Ok(inj) => return Ok(Box::new(inj)),
-            Err(e) => log::warn!("portal RemoteDesktop falhou ({e:#}); tentando uinput"),
-        }
-    }
-    crate::inject_linux::LinuxInjector::new(cfg.local_size)
-        .map(|i| Box::new(i) as Box<dyn Injector>)
-        .context("sem acesso a /dev/uinput (veja o README, passo 2)")
+    shared.status("Pedindo permissão de controle remoto ao GNOME… (clique em Permitir)");
+    let inj = crate::inject_portal::PortalInjector::start().await?;
+    Ok(Box::new(inj))
 }
 
 pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
@@ -52,6 +49,10 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     let mut inj = new_injector(&cfg, &shared).await?;
     let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     loop {
+        if !inj.healthy() {
+            log::warn!("injeção encerrada pelo sistema; pedindo de novo");
+            inj = new_injector(&cfg, &shared).await?;
+        }
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));
         let res = session(&cfg, &shared, inj.as_mut(), &mut clip).await;
         shared.update(|s| s.peer = None);
@@ -185,6 +186,9 @@ async fn session(
                 }
             }
             _ = hb.tick() => {
+                if !inj.healthy() {
+                    break Err(anyhow::anyhow!("o GNOME encerrou o controle remoto"));
+                }
                 if let Err(e) = writer.write_all(&sealer.seal(&Msg::Heartbeat)?).await {
                     break Err(e.into());
                 }

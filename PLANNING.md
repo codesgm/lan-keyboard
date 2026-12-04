@@ -6,7 +6,7 @@ Compartilhar 1 teclado + 1 mouse entre Ubuntu (Wayland) e Windows na LAN. Estilo
 - Linguagem: **Rust**, um único binário `lan-keyboard` p/ os dois SOs.
 - Papel (servidor/cliente) escolhido na GUI. Servidor = PC com teclado/mouse físico.
 - GUI: **egui/eframe**.
-- Linux: **evdev** (captura, grab exclusivo) + **uinput** (injeção). Funciona em Wayland.
+- Linux (Wayland/GNOME): captura via portal **InputCapture**, injeção via portal **RemoteDesktop** (ambos com libei). Sem uinput nem permissões de sistema.
 - Windows: **SetWindowsHookEx** (WH_KEYBOARD_LL / WH_MOUSE_LL) captura + **SendInput** injeção.
 - Rede: TCP + `TCP_NODELAY`. Depois TLS + pareamento por código.
 - Teclas: código neutro = **USB HID usage**. Tradução evdev keycode <-> HID <-> Windows scancode.
