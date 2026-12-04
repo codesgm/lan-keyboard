@@ -19,11 +19,14 @@ mod keymap;
 mod monitors;
 mod notify;
 mod protocol;
+mod remote;
 mod secure;
 mod server;
 mod switch;
 #[cfg(windows)]
 mod win_util;
+#[cfg(target_os = "linux")]
+mod vfs;
 mod worker;
 mod xfer;
 

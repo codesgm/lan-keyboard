@@ -1,7 +1,7 @@
 use crate::config::Side;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Button {
@@ -39,16 +39,25 @@ pub enum Msg {
     /// Arquivos ou imagem copiados neste PC. Só metadados; o conteúdo vai por
     /// uma conexão de dados separada, quando o cursor chega no outro PC.
     ClipOffer(Offer),
-    /// Servidor pede ao cliente que envie a oferta `id` (servidor não abre conexões).
-    ClipPull { id: u64 },
+    /// Servidor pede ao cliente que abra a conexão de dados da oferta `id`
+    /// (o servidor não abre conexões). `random`: modo pasta virtual.
+    ClipPull { id: u64, random: bool },
     /// 1ª mensagem de uma conexão de dados (no lugar do Hello).
-    /// `push`: cliente envia a oferta dele; senão, baixa a do servidor.
-    DataHello { version: u32, id: u64, push: bool },
-    /// Item da transferência. `path` relativo, separado por `/`.
-    FileEntry { path: String, dir: bool, size: u64, exec: bool },
+    /// `push`: o cliente é quem tem os arquivos; senão, é o servidor.
+    /// `random`: quem tem os arquivos manda a lista (`FileEntry`… `FileDone`) e
+    /// depois responde `ReadReq` (leitura sob demanda, pasta virtual). Senão,
+    /// manda tudo em sequência (`FileEntry` + `FileChunk`s … `FileDone`).
+    DataHello { version: u32, id: u64, push: bool, random: bool },
+    /// Item da transferência. `path` relativo, separado por `/`. `mtime` em segundos Unix.
+    FileEntry { path: String, dir: bool, size: u64, exec: bool, mtime: i64 },
     FileChunk(Chunk),
     FileDone,
     FileAbort(String),
+    /// Pede `len` bytes do item `entry` (índice na lista) a partir de `offset`.
+    ReadReq { req: u64, entry: u32, offset: u64, len: u32 },
+    /// Resposta; menos bytes que `len` = fim do arquivo.
+    ReadResp { req: u64, data: Chunk },
+    ReadErr { req: u64, msg: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,6 +10,7 @@
 //!   a apontar para ela e o gerenciador de arquivos cola normalmente.
 
 use crate::clipboard::{ClipSetter, Remote};
+use crate::remote::Item;
 use crate::protocol::{Chunk, Msg, Offer, OfferKind, PROTOCOL_VERSION};
 use crate::secure::{self, Opener, Sealer};
 use crate::worker::{Shared, TransferInfo};
@@ -52,6 +53,14 @@ pub fn staging_root() -> Option<PathBuf> {
     dirs::cache_dir().map(|d| d.join("lan-keyboard").join("clip"))
 }
 
+/// Onde montar a pasta virtual neste SO.
+pub fn vfs_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    return crate::vfs::mount_dir();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 #[derive(Clone)]
 pub enum Role {
     Server,
@@ -78,6 +87,7 @@ pub struct Xfer {
 }
 
 pub struct DataConn {
+    // Campos públicos: usados também por remote.rs.
     pub reader: OwnedReadHalf,
     pub writer: OwnedWriteHalf,
     pub sealer: Sealer,
@@ -91,7 +101,8 @@ enum Cmd {
     Peer(Msg),
     PeerGone,
     Here(bool),
-    Data { id: u64, push: bool, conn: DataConn },
+    Data { id: u64, push: bool, random: bool, conn: DataConn },
+    Mounted { id: u64, result: anyhow::Result<crate::remote::Remote> },
     Scanned { seq: u64, result: anyhow::Result<(Offer, Source)> },
     Finished { id: u64, result: anyhow::Result<()> },
     Applied { note: String, notify: bool },
@@ -101,12 +112,14 @@ enum Cmd {
 impl Xfer {
     /// `to_peer`: mensagens de controle que o laço de rede deve enviar ao outro PC.
     /// `root`: pasta das transferências recebidas (`staging_root()`); é apagada ao iniciar.
+    /// `vfs_dir`: onde montar a pasta virtual (Linux); `None` = sempre baixar antes.
     pub fn start(
         role: Role,
         settings: Settings,
         shared: Shared,
         clip: Option<ClipSetter>,
         root: Option<PathBuf>,
+        vfs_dir: Option<PathBuf>,
     ) -> (Self, mpsc::UnboundedReceiver<Msg>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -128,6 +141,12 @@ impl Xfer {
             incoming: None,
             here: false,
             done: VecDeque::new(),
+            latest: None,
+            await_random: None,
+            #[cfg(target_os = "linux")]
+            vfs: if vfs_dir.is_some() { VfsState::NotTried } else { VfsState::Failed },
+            vfs_dir,
+            mounted: VecDeque::new(),
         };
         tokio::spawn(actor.run(rx));
         (Self { tx }, out_rx)
@@ -160,22 +179,14 @@ impl Xfer {
         self.send(Cmd::Here(here));
     }
     /// Servidor: conexão de dados autenticada.
-    pub fn data(&self, id: u64, push: bool, conn: DataConn) {
-        self.send(Cmd::Data { id, push, conn });
+    pub fn data(&self, id: u64, push: bool, random: bool, conn: DataConn) {
+        self.send(Cmd::Data { id, push, random, conn });
     }
 }
 
-enum Source {
+pub enum Source {
     Files(Vec<Item>),
     Image(Vec<u8>),
-}
-
-struct Item {
-    rel: String,
-    abs: PathBuf,
-    dir: bool,
-    size: u64,
-    exec: bool,
 }
 
 enum InState {
@@ -204,7 +215,28 @@ struct Actor {
     incoming: Option<Incoming>,
     here: bool,
     done: VecDeque<PathBuf>,
+    /// Oferta de arquivos mais recente do outro PC (modo pasta virtual).
+    latest: Option<Offer>,
+    /// Servidor: esperando o cliente abrir a conexão da oferta (modo pasta virtual).
+    await_random: Option<Offer>,
+    #[cfg(target_os = "linux")]
+    vfs: VfsState,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    vfs_dir: Option<PathBuf>,
+    /// Ofertas montadas na pasta virtual, da mais antiga para a mais nova.
+    mounted: VecDeque<u64>,
 }
+
+#[cfg(target_os = "linux")]
+enum VfsState {
+    NotTried,
+    Ready(crate::vfs::Vfs),
+    Failed,
+}
+
+/// Ofertas antigas que continuam montadas (uma cópia pode estar em andamento).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const KEEP_MOUNTED: usize = 3;
 
 fn random_id() -> u64 {
     let mut b = [0u8; 8];
@@ -229,6 +261,7 @@ impl Actor {
     fn handle(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Local(content) => {
+                self.latest = None;
                 self.cancel_incoming();
                 self.local_gen += 1;
                 self.outgoing = None;
@@ -243,11 +276,15 @@ impl Actor {
                 });
             }
             Cmd::LocalText => {
+                self.latest = None;
                 self.cancel_incoming();
                 self.local_gen += 1;
                 self.outgoing = None;
             }
-            Cmd::RemoteText => self.cancel_incoming(),
+            Cmd::RemoteText => {
+                self.latest = None;
+                self.cancel_incoming();
+            }
             Cmd::Scanned { seq, result } => {
                 if seq != self.local_gen {
                     return;
@@ -263,11 +300,14 @@ impl Actor {
                 }
             }
             Cmd::Peer(Msg::ClipOffer(offer)) => self.on_offer(offer),
-            Cmd::Peer(Msg::ClipPull { id }) => self.on_pull(id),
+            Cmd::Peer(Msg::ClipPull { id, random }) => self.on_pull(id, random),
             Cmd::Peer(_) => {}
             Cmd::PeerGone => {
                 self.cancel_incoming();
                 self.outgoing = None;
+                self.latest = None;
+                self.await_random = None;
+                self.unmount_all();
             }
             Cmd::Here(h) => {
                 if h != self.here {
@@ -275,13 +315,18 @@ impl Actor {
                     self.maybe_start();
                 }
             }
-            Cmd::Data { id, push, conn } => self.on_data(id, push, conn),
+            Cmd::Data { id, push, random, conn } => self.on_data(id, push, random, conn),
+            Cmd::Mounted { id, result } => self.on_mounted(id, result),
             Cmd::Finished { id, result } => self.on_finished(id, result),
             Cmd::Applied { note, notify } => {
                 if notify {
                     crate::notify::show("Pronto para colar", &note);
                 }
                 self.note(note);
+            }
+            Cmd::PushTimeout { id } if self.await_random.as_ref().is_some_and(|o| o.id == id) => {
+                self.await_random = None;
+                self.note("o outro PC não respondeu ao pedido dos arquivos");
             }
             Cmd::PushTimeout { id } => {
                 if let Some(inc) = &self.incoming {
@@ -306,6 +351,11 @@ impl Actor {
         if !valid {
             log::warn!("clipboard: oferta inválida ignorada: {offer:?}");
             return;
+        }
+        if offer.kind == OfferKind::Files && self.vfs_ready() {
+            log::info!("clipboard: oferta recebida: {} itens, {} (pasta virtual)", offer.count, human(offer.total));
+            self.latest = Some(offer.clone());
+            return self.open_remote(offer);
         }
         if offer.total > self.settings.max_total {
             self.note(format!(
@@ -350,7 +400,7 @@ impl Actor {
                 let task = tokio::spawn(async move {
                     let result = async {
                         let mut c = connect_data(&addr, port, &pin).await?;
-                        send(&mut c.writer, &mut c.sealer, &Msg::DataHello { version: PROTOCOL_VERSION, id, push: false }).await?;
+                        send(&mut c.writer, &mut c.sealer, &Msg::DataHello { version: PROTOCOL_VERSION, id, push: false, random: false }).await?;
                         receive(&mut c.reader, &mut c.opener, &dir, &offer, &shared).await
                     }
                     .await;
@@ -359,7 +409,7 @@ impl Actor {
                 InState::Running(task.abort_handle())
             }
             Role::Server => {
-                let _ = self.to_peer.send(Msg::ClipPull { id });
+                let _ = self.to_peer.send(Msg::ClipPull { id, random: false });
                 let me = self.me.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(PUSH_WAIT).await;
@@ -374,9 +424,128 @@ impl Actor {
         }
     }
 
+    /// Pasta virtual disponível? Monta na primeira vez.
+    #[cfg(target_os = "linux")]
+    fn vfs_ready(&mut self) -> bool {
+        if matches!(self.vfs, VfsState::NotTried) {
+            let dir = self.vfs_dir.clone().expect("vfs_dir");
+            self.vfs = match crate::vfs::Vfs::mount(tokio::runtime::Handle::current(), dir) {
+                Ok(v) => VfsState::Ready(v),
+                Err(e) => {
+                    log::warn!("clipboard: pasta virtual indisponível ({e:#}); arquivos serão baixados antes de colar");
+                    VfsState::Failed
+                }
+            };
+        }
+        matches!(self.vfs, VfsState::Ready(_))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn vfs_ready(&mut self) -> bool {
+        false
+    }
+
+    fn unmount_all(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let VfsState::Ready(v) = &self.vfs {
+            for id in self.mounted.drain(..) {
+                v.remove(id);
+            }
+        }
+        self.mounted.clear();
+    }
+
+    /// Pede a lista de arquivos da oferta e deixa a conexão aberta para leituras.
+    fn open_remote(&mut self, offer: Offer) {
+        let id = offer.id;
+        match &self.role {
+            Role::Client { addr, port, pin } => {
+                let (addr, port, pin, me) = (addr.clone(), *port, pin.clone(), self.me.clone());
+                tokio::spawn(async move {
+                    let result = async {
+                        let mut c = connect_data(&addr, port, &pin).await?;
+                        let hello = Msg::DataHello { version: PROTOCOL_VERSION, id, push: false, random: true };
+                        send(&mut c.writer, &mut c.sealer, &hello).await?;
+                        crate::remote::open(c, &offer).await
+                    }
+                    .await;
+                    let _ = me.send(Cmd::Mounted { id, result });
+                });
+            }
+            Role::Server => {
+                let _ = self.to_peer.send(Msg::ClipPull { id, random: true });
+                self.await_random = Some(offer);
+                let me = self.me.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(PUSH_WAIT).await;
+                    let _ = me.send(Cmd::PushTimeout { id });
+                });
+            }
+        }
+    }
+
+    fn on_mounted(&mut self, id: u64, result: anyhow::Result<crate::remote::Remote>) {
+        let remote = match result {
+            Ok(r) => r,
+            Err(e) => {
+                if self.latest.as_ref().is_some_and(|o| o.id == id) {
+                    self.note(format!("não deu para abrir os arquivos do outro PC: {e:#}"));
+                }
+                return;
+            }
+        };
+        // Copiaram outra coisa nesse meio-tempo: descarta (fecha a conexão).
+        let Some(offer) = self.latest.clone().filter(|o| o.id == id) else { return };
+        #[cfg(target_os = "linux")]
+        {
+            let VfsState::Ready(v) = &self.vfs else { return };
+            match v.add(id, remote) {
+                Ok(paths) => {
+                    self.mounted.push_back(id);
+                    while self.mounted.len() > KEEP_MOUNTED {
+                        if let Some(old) = self.mounted.pop_front() {
+                            v.remove(old);
+                        }
+                    }
+                    if let Some(c) = &self.clip {
+                        c.set(Remote::Files(paths));
+                    }
+                    let what = match offer.names.as_slice() {
+                        [one] => one.clone(),
+                        many => plural(many.len(), "item", "itens"),
+                    };
+                    self.note(format!("{what} ({}) pronto para colar; a cópia vai direto do outro PC", human(offer.total)));
+                }
+                Err(e) => self.note(format!("falha na pasta virtual: {e:#}")),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        drop((remote, offer));
+    }
+
     /// Cliente: servidor quer a nossa oferta.
-    fn on_pull(&mut self, id: u64) {
+    fn on_pull(&mut self, id: u64, random: bool) {
         let Role::Client { addr, port, pin } = &self.role else { return };
+        if random {
+            let Some((_, src)) = self.outgoing.clone().filter(|(o, _)| o.id == id) else {
+                log::info!("clipboard: pedido de oferta antiga ignorado");
+                return;
+            };
+            let (addr, port, pin) = (addr.clone(), *port, pin.clone());
+            tokio::spawn(async move {
+                let r = async {
+                    let mut c = connect_data(&addr, port, &pin).await?;
+                    let hello = Msg::DataHello { version: PROTOCOL_VERSION, id, push: true, random: true };
+                    send(&mut c.writer, &mut c.sealer, &hello).await?;
+                    serve_source(c, &src).await
+                }
+                .await;
+                if let Err(e) = r {
+                    log::warn!("clipboard: servir arquivos falhou: {e:#}");
+                }
+            });
+            return;
+        }
         let Some((offer, src)) = self.outgoing.clone().filter(|(o, _)| o.id == id) else {
             log::info!("clipboard: pedido de oferta antiga ignorado");
             return;
@@ -385,7 +554,7 @@ impl Actor {
         tokio::spawn(async move {
             let r = async {
                 let mut c = connect_data(&addr, port, &pin).await?;
-                send(&mut c.writer, &mut c.sealer, &Msg::DataHello { version: PROTOCOL_VERSION, id, push: true }).await?;
+                send(&mut c.writer, &mut c.sealer, &Msg::DataHello { version: PROTOCOL_VERSION, id, push: true, random: false }).await?;
                 stream_out(&mut c.writer, &mut c.sealer, &src, &offer, &shared).await
             }
             .await;
@@ -396,7 +565,31 @@ impl Actor {
     }
 
     /// Servidor: conexão de dados do cliente.
-    fn on_data(&mut self, id: u64, push: bool, mut conn: DataConn) {
+    fn on_data(&mut self, id: u64, push: bool, random: bool, mut conn: DataConn) {
+        if random {
+            if push {
+                // Cliente tem os arquivos e veio responder ao nosso ClipPull.
+                let Some(offer) = self.await_random.take().filter(|o| o.id == id) else {
+                    return; // pedido antigo; descartar fecha a conexão
+                };
+                let me = self.me.clone();
+                tokio::spawn(async move {
+                    let result = crate::remote::open(conn, &offer).await;
+                    let _ = me.send(Cmd::Mounted { id, result });
+                });
+            } else {
+                // Cliente quer ler a nossa oferta.
+                let Some((_, src)) = self.outgoing.clone().filter(|(o, _)| o.id == id) else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(e) = serve_source(conn, &src).await {
+                        log::warn!("clipboard: servir arquivos falhou: {e:#}");
+                    }
+                });
+            }
+            return;
+        }
         if push {
             let ok = self.incoming.as_ref().is_some_and(|i| i.offer.id == id && matches!(i.state, InState::AwaitPush));
             if !ok {
@@ -473,6 +666,31 @@ impl Actor {
             remove_later(d);
         }
     }
+}
+
+async fn serve_source(conn: DataConn, src: &Source) -> anyhow::Result<()> {
+    match src {
+        Source::Files(items) => crate::remote::serve(conn, items).await,
+        Source::Image(_) => anyhow::bail!("imagem não usa pasta virtual"),
+    }
+}
+
+#[cfg(test)]
+pub fn test_build(paths: Vec<PathBuf>) -> (Offer, Arc<Source>) {
+    let (o, s) = build_source(Content::Files(paths)).unwrap();
+    (o, Arc::new(s))
+}
+
+#[cfg(test)]
+pub async fn test_serve(conn: DataConn, src: Arc<Source>) -> anyhow::Result<()> {
+    serve_source(conn, &src).await
+}
+
+#[cfg(test)]
+pub async fn test_connect(addr: &str, port: u16, pin: &str, id: u64) -> anyhow::Result<DataConn> {
+    let mut c = connect_data(addr, port, pin).await?;
+    send(&mut c.writer, &mut c.sealer, &Msg::DataHello { version: PROTOCOL_VERSION, id, push: false, random: true }).await?;
+    Ok(c)
 }
 
 /// Remove pasta temporária fora do laço (espera arquivos abertos fecharem).
@@ -554,6 +772,14 @@ fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "sem-nome".into())
 }
 
+fn mtime(md: &std::fs::Metadata) -> i64 {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 #[cfg(unix)]
 fn is_exec(md: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -592,7 +818,7 @@ fn scan(paths: &[PathBuf]) -> anyhow::Result<(Vec<Item>, u64, Vec<String>)> {
         if md.is_dir() {
             walk(p, &name, 1, &mut items, &mut total)?;
         } else if md.is_file() {
-            items.push(Item { rel: name, abs: p.clone(), dir: false, size: md.len(), exec: is_exec(&md) });
+            items.push(Item { rel: name, abs: p.clone(), dir: false, size: md.len(), exec: is_exec(&md), mtime: mtime(&md) });
             total += md.len();
         }
         anyhow::ensure!(items.len() <= MAX_ENTRIES, "mais de {MAX_ENTRIES} arquivos");
@@ -602,7 +828,8 @@ fn scan(paths: &[PathBuf]) -> anyhow::Result<(Vec<Item>, u64, Vec<String>)> {
 
 fn walk(dir: &Path, rel: &str, depth: usize, items: &mut Vec<Item>, total: &mut u64) -> anyhow::Result<()> {
     anyhow::ensure!(depth <= MAX_DEPTH, "pastas aninhadas demais");
-    items.push(Item { rel: rel.to_owned(), abs: dir.to_owned(), dir: true, size: 0, exec: false });
+    let mt = std::fs::metadata(dir).map(|m| mtime(&m)).unwrap_or(0);
+    items.push(Item { rel: rel.to_owned(), abs: dir.to_owned(), dir: true, size: 0, exec: false, mtime: mt });
     let mut entries: Vec<_> = match std::fs::read_dir(dir) {
         Ok(rd) => rd.filter_map(|e| e.ok()).collect(),
         Err(e) => {
@@ -621,7 +848,7 @@ fn walk(dir: &Path, rel: &str, depth: usize, items: &mut Vec<Item>, total: &mut 
             walk(&e.path(), &child, depth + 1, items, total)?;
         } else if ft.is_file() {
             let Ok(md) = e.metadata() else { continue };
-            items.push(Item { rel: child, abs: e.path(), dir: false, size: md.len(), exec: is_exec(&md) });
+            items.push(Item { rel: child, abs: e.path(), dir: false, size: md.len(), exec: is_exec(&md), mtime: mtime(&md) });
             *total += md.len();
         }
     }
@@ -716,7 +943,7 @@ async fn stream_out(w: &mut OwnedWriteHalf, s: &mut Sealer, src: &Source, offer:
     let r = async {
         match src {
             Source::Image(png) => {
-                send(w, s, &Msg::FileEntry { path: IMAGE_NAME.into(), dir: false, size: png.len() as u64, exec: false }).await?;
+                send(w, s, &Msg::FileEntry { path: IMAGE_NAME.into(), dir: false, size: png.len() as u64, exec: false, mtime: 0 }).await?;
                 for c in png.chunks(CHUNK) {
                     send(w, s, &Msg::FileChunk(Chunk(c.to_vec()))).await?;
                     prog.add(c.len() as u64);
@@ -725,7 +952,7 @@ async fn stream_out(w: &mut OwnedWriteHalf, s: &mut Sealer, src: &Source, offer:
             Source::Files(items) => {
                 let mut buf = vec![0u8; CHUNK];
                 for it in items {
-                    send(w, s, &Msg::FileEntry { path: it.rel.clone(), dir: it.dir, size: it.size, exec: it.exec }).await?;
+                    send(w, s, &Msg::FileEntry { path: it.rel.clone(), dir: it.dir, size: it.size, exec: it.exec, mtime: it.mtime }).await?;
                     if it.dir {
                         continue;
                     }
@@ -759,7 +986,7 @@ async fn receive(r: &mut OwnedReadHalf, o: &mut Opener, dest: &Path, offer: &Off
     let mut entries = 0usize;
     loop {
         match recv(r, o).await? {
-            Msg::FileEntry { path, dir, size, exec } => {
+            Msg::FileEntry { path, dir, size, exec, mtime: _ } => {
                 entries += 1;
                 anyhow::ensure!(entries <= offer.count as usize, "mais itens que o anunciado");
                 if offer.kind == OfferKind::Image {
@@ -1033,7 +1260,7 @@ mod tests {
             let (sock, _) = listener.accept().await.unwrap();
             let (mut r, mut w) = sock.into_split();
             let (mut s, _o) = secure::handshake(&mut r, &mut w, "123456", true).await.unwrap();
-            let _ = send(&mut w, &mut s, &Msg::FileEntry { path: "../fora.txt".into(), dir: false, size: 1, exec: false }).await;
+            let _ = send(&mut w, &mut s, &Msg::FileEntry { path: "../fora.txt".into(), dir: false, size: 1, exec: false, mtime: 0 }).await;
         });
         let sock = TcpStream::connect(addr).await.unwrap();
         let (mut r, mut w) = sock.into_split();
@@ -1058,13 +1285,14 @@ mod tests {
         let (cli_clip, cli_rx) = ClipSetter::test_pair();
         let (srv_root, cli_root) = (tmp("srvroot"), tmp("cliroot"));
         let (srv, mut srv_out) =
-            Xfer::start(Role::Server, settings.clone(), Shared::new(None), Some(srv_clip), Some(srv_root.clone()));
+            Xfer::start(Role::Server, settings.clone(), Shared::new(None), Some(srv_clip), Some(srv_root.clone()), None);
         let (cli, mut cli_out) = Xfer::start(
             Role::Client { addr: "127.0.0.1".into(), port, pin: pin.into() },
             settings,
             Shared::new(None),
             Some(cli_clip),
             Some(cli_root.clone()),
+            None,
         );
         // "Servidor de rede" mínimo: aceita conexões de dados e entrega ao ator.
         let srv2 = srv.clone();
@@ -1077,8 +1305,8 @@ mod tests {
                     let (mut sealer, mut opener) = secure::handshake(&mut reader, &mut writer, pin, true).await.unwrap();
                     let hello = Msg::Hello { version: PROTOCOL_VERSION, host: "s".into(), screen: (1, 1), monitors: vec![] };
                     writer.write_all(&sealer.seal(&hello).unwrap()).await.unwrap();
-                    if let Msg::DataHello { id, push, .. } = opener.read(&mut reader).await.unwrap() {
-                        srv.data(id, push, DataConn { reader, writer, sealer, opener });
+                    if let Msg::DataHello { id, push, random, .. } = opener.read(&mut reader).await.unwrap() {
+                        srv.data(id, push, random, DataConn { reader, writer, sealer, opener });
                     }
                 });
             }
@@ -1172,6 +1400,112 @@ mod tests {
 
         drop(srv_rx);
         for d in [a, b, srv_root, cli_root] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Modo pasta virtual com os atores reais, nos dois sentidos: o clipboard de
+    /// quem cola recebe caminhos na pasta virtual logo após a cópia (sem esperar
+    /// o cursor) e copiar de lá traz o conteúdo do outro PC.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn e2e_virtual_folder_both_ways() {
+        use crate::clipboard::ClipSetter;
+        if !Path::new("/dev/fuse").exists() {
+            return;
+        }
+        let pin = "515151";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let settings = Settings { enabled: true, max_total: 1 << 30 };
+        let (srv_clip, srv_rx) = ClipSetter::test_pair();
+        let (cli_clip, cli_rx) = ClipSetter::test_pair();
+        let (srv_mnt, cli_mnt) = (tmp("srvmnt"), tmp("climnt"));
+        let (srv, mut srv_out) = Xfer::start(
+            Role::Server,
+            settings.clone(),
+            Shared::new(None),
+            Some(srv_clip),
+            Some(tmp("srvroot")),
+            Some(srv_mnt.clone()),
+        );
+        let (cli, mut cli_out) = Xfer::start(
+            Role::Client { addr: "127.0.0.1".into(), port, pin: pin.into() },
+            settings,
+            Shared::new(None),
+            Some(cli_clip),
+            Some(tmp("cliroot")),
+            Some(cli_mnt.clone()),
+        );
+        let srv2 = srv.clone();
+        tokio::spawn(async move {
+            loop {
+                let (sock, _) = listener.accept().await.unwrap();
+                let srv = srv2.clone();
+                tokio::spawn(async move {
+                    let (mut reader, mut writer) = sock.into_split();
+                    let (mut sealer, mut opener) = secure::handshake(&mut reader, &mut writer, pin, true).await.unwrap();
+                    let hello = Msg::Hello { version: PROTOCOL_VERSION, host: "s".into(), screen: (1, 1), monitors: vec![] };
+                    writer.write_all(&sealer.seal(&hello).unwrap()).await.unwrap();
+                    if let Msg::DataHello { id, push, random, .. } = opener.read(&mut reader).await.unwrap() {
+                        srv.data(id, push, random, DataConn { reader, writer, sealer, opener });
+                    }
+                });
+            }
+        });
+        let (s2, c2) = (srv.clone(), cli.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    Some(m) = srv_out.recv() => c2.peer(m),
+                    Some(m) = cli_out.recv() => s2.peer(m),
+                }
+            }
+        });
+        let wait = |rx: std::sync::mpsc::Receiver<Remote>| {
+            tokio::task::spawn_blocking(move || (rx.recv_timeout(Duration::from_secs(10)).ok(), rx))
+        };
+        let copy_out = |paths: Vec<PathBuf>, dest: PathBuf| {
+            tokio::task::spawn_blocking(move || {
+                std::process::Command::new("cp").arg("-r").args(&paths).arg(&dest).status().unwrap().success()
+            })
+        };
+
+        // Servidor copia (cursor lá); cliente já tem os arquivos no clipboard.
+        srv.set_here(true);
+        cli.set_here(false);
+        let a = tmp("va");
+        std::fs::create_dir_all(a.join("Docs/x")).unwrap();
+        std::fs::write(a.join("Docs/x/a.txt"), b"do servidor").unwrap();
+        std::fs::write(a.join("Docs/b.bin"), vec![3u8; 3_000_000]).unwrap();
+        srv.local(Content::Files(vec![a.join("Docs")]));
+        let (got, cli_rx) = wait(cli_rx).await.unwrap();
+        let Some(Remote::Files(p)) = got else { panic!("cliente não recebeu caminhos") };
+        assert!(p.iter().all(|x| x.starts_with(&cli_mnt)), "{p:?}");
+        let dest = tmp("vdest1");
+        assert!(copy_out(p, dest.clone()).await.unwrap());
+        assert_eq!(std::fs::read(dest.join("Docs/x/a.txt")).unwrap(), b"do servidor");
+        assert_eq!(std::fs::read(dest.join("Docs/b.bin")).unwrap(), vec![3u8; 3_000_000]);
+
+        // Cliente copia; servidor recebe caminhos (via ClipPull + conexão do cliente).
+        let b = tmp("vb");
+        std::fs::write(b.join("relatorio.pdf"), vec![7u8; 1_234_567]).unwrap();
+        cli.local(Content::Files(vec![b.join("relatorio.pdf")]));
+        let (got, srv_rx) = wait(srv_rx).await.unwrap();
+        let Some(Remote::Files(p)) = got else { panic!("servidor não recebeu caminhos") };
+        assert!(p.iter().all(|x| x.starts_with(&srv_mnt)));
+        let dest2 = tmp("vdest2");
+        assert!(copy_out(p, dest2.clone()).await.unwrap());
+        assert_eq!(std::fs::read(dest2.join("relatorio.pdf")).unwrap(), vec![7u8; 1_234_567]);
+
+        drop((srv_rx, cli_rx));
+
+        // Outro PC desconectou: some da pasta virtual.
+        srv.peer_gone();
+        cli.peer_gone();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(std::fs::read_dir(&cli_mnt).unwrap().count(), 0);
+        for d in [a, b, dest, dest2] {
             let _ = std::fs::remove_dir_all(d);
         }
     }

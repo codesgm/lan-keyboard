@@ -75,7 +75,10 @@ As configurações ficam em `~/.config/lan-keyboard/config.toml` (Ubuntu) e `%AP
 
 - **Sensibilidade do mouse / velocidade do scroll**: valem no cliente, de 0,25x a 3x.
 - **Clipboard compartilhado**: tudo que você copia é enviado ao outro PC, criptografado. Desligue se não quiser que senhas copiadas passem para o outro PC.
-- **Arquivos, pastas e imagens**: ao copiar, só a lista de nomes vai para o outro PC. O conteúdo só é transferido quando você leva o cursor para lá, então copiar e colar no mesmo PC não gasta rede nem disco. A transferência usa uma conexão separada (o mouse não engasga), vai do disco para o disco em pedaços de 64 KB (a memória não cresce com o tamanho do arquivo) e o progresso aparece na aba Conexão. Os arquivos recebidos ficam numa pasta temporária (`~/.cache/lan-keyboard/clip` ou `%LOCALAPPDATA%\lan-keyboard\clip`), limpa a cada início do programa; ao colar, o gerenciador de arquivos copia de lá para o destino.
+- **Arquivos, pastas e imagens**:
+  - **Colar no Ubuntu**: logo depois de copiar no outro PC, os arquivos já estão no clipboard do Ubuntu. Ao colar (Ctrl+V no GNOME Files), a cópia vai direto do outro PC para a pasta onde você colou, com a janela de progresso do próprio GNOME. Nada é baixado antes de colar e nada fica guardado em outra pasta. Funciona por uma pasta virtual só de leitura (`~/.cache/lan-keyboard/remote`, FUSE) que lê do outro PC sob demanda; a memória fica em torno de 30 MB, seja qual for o tamanho.
+  - **Colar no Windows** (ainda): o conteúdo é baixado para `%LOCALAPPDATA%\lan-keyboard\clip` quando o cursor chega no Windows, com o progresso na aba Conexão; quando termina, aperte Ctrl+V no Explorer. A cópia direta para a pasta de destino no Windows é o próximo passo.
+  - Imagens (prints) vão inteiras para o clipboard do outro PC quando o cursor chega lá.
 - **Limite por cópia**: cópias de arquivos maiores que isso vindas do outro PC são ignoradas (padrão: 8 GB). O programa também confere se há espaço em disco antes de receber.
 - **Manter o outro PC acordado**: cada PC avisa o outro quando está em uso. Quem recebe o aviso não bloqueia nem apaga a tela. Quando você para de usar os dois, ambos entram em descanso normalmente.
 
@@ -133,7 +136,9 @@ cargo build --release --target x86_64-pc-windows-gnu   # .exe a partir do Linux 
 | `keymap.rs` | Tradução de teclas: código Linux ↔ USB HID ↔ scancode do Windows |
 | `awake.rs` | Manter o outro PC acordado |
 | `clipboard.rs` | Clipboard compartilhado (texto, arquivos, imagens) |
-| `xfer.rs` | Transferência de arquivos e imagens do clipboard |
+| `xfer.rs` | Ofertas de arquivos/imagens do clipboard e download (Windows, imagens) |
+| `remote.rs` | Leitura sob demanda dos arquivos do outro PC |
+| `vfs.rs` | Pasta virtual FUSE (Linux): colar copia direto do outro PC |
 | `gui/` | Interface (egui) |
 
 O plano completo está em [PLANNING.md](PLANNING.md).

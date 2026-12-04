@@ -11,7 +11,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -137,7 +137,11 @@ fn run(tx: mpsc::UnboundedSender<Local>, set_rx: std_mpsc::Receiver<Remote>, fil
     } else {
         None
     };
-    let staging = crate::xfer::staging_root();
+    // Arquivos que vieram do outro PC (pasta temporária ou pasta virtual).
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut ours: Vec<PathBuf> = crate::xfer::staging_root().into_iter().collect();
+    #[cfg(target_os = "linux")]
+    ours.extend(crate::vfs::mount_dir());
     let mut last: Option<u64> = None;
     let mut image_guard: Option<Instant> = None;
     loop {
@@ -176,7 +180,7 @@ fn run(tx: mpsc::UnboundedSender<Local>, set_rx: std_mpsc::Receiver<Remote>, fil
         }
         if watch.changed() {
             let guard = image_guard.is_some_and(|t| Instant::now() < t);
-            if let Some(local) = read_local(&mut cb, files, staging.as_deref(), &mut last, guard) {
+            if let Some(local) = read_local(&mut cb, files, &ours, &mut last, guard) {
                 if tx.send(local).is_err() {
                     return Ok(());
                 }
@@ -189,7 +193,7 @@ fn run(tx: mpsc::UnboundedSender<Local>, set_rx: std_mpsc::Receiver<Remote>, fil
     }
 }
 
-fn read_local(cb: &mut arboard::Clipboard, files: bool, staging: Option<&Path>, last: &mut Option<u64>, image_guard: bool) -> Option<Local> {
+fn read_local(cb: &mut arboard::Clipboard, files: bool, ours: &[PathBuf], last: &mut Option<u64>, image_guard: bool) -> Option<Local> {
     let mut changed = |f: u64| {
         let new = *last != Some(f);
         *last = Some(f);
@@ -201,7 +205,7 @@ fn read_local(cb: &mut arboard::Clipboard, files: bool, staging: Option<&Path>, 
             if !list.is_empty() {
                 let f = fp_files(&list);
                 // Arquivos que nós mesmos recebemos: não devolve ao outro PC.
-                if staging.is_some_and(|r| list.iter().all(|p| p.starts_with(r))) {
+                if list.iter().all(|p| ours.iter().any(|r| p.starts_with(r))) {
                     *last = Some(f);
                     return None;
                 }

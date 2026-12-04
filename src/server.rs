@@ -189,6 +189,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
         shared.clone(),
         clip.as_ref().map(|c| c.setter()),
         crate::xfer::staging_root(),
+        crate::xfer::vfs_dir(),
     );
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
     let limiter = Arc::new(Mutex::new(Limiter::default()));
@@ -358,7 +359,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
 
 enum First {
     Control { sealer: Sealer, opener: secure::Opener, host: String, screen: (u32, u32), monitors: Vec<crate::monitors::Monitor> },
-    Data { sealer: Sealer, opener: secure::Opener, id: u64, push: bool },
+    Data { sealer: Sealer, opener: secure::Opener, id: u64, push: bool, random: bool },
 }
 
 async fn handle_client(
@@ -381,7 +382,9 @@ async fn handle_client(
             Msg::Hello { version, host, screen, monitors } if version == PROTOCOL_VERSION => {
                 Ok(First::Control { sealer, opener, host, screen, monitors })
             }
-            Msg::DataHello { version, id, push } if version == PROTOCOL_VERSION => Ok(First::Data { sealer, opener, id, push }),
+            Msg::DataHello { version, id, push, random } if version == PROTOCOL_VERSION => {
+                Ok(First::Data { sealer, opener, id, push, random })
+            }
             Msg::Hello { version, .. } | Msg::DataHello { version, .. } => {
                 anyhow::bail!("versão do cliente {version} ≠ {PROTOCOL_VERSION}")
             }
@@ -403,9 +406,9 @@ async fn handle_client(
     };
     let (sealer, mut opener, host, screen, monitors) = match first {
         First::Control { sealer, opener, host, screen, monitors } => (sealer, opener, host, screen, monitors),
-        First::Data { sealer, opener, id: offer, push } => {
+        First::Data { sealer, opener, id: offer, push, random } => {
             log::info!("conexão de dados {id} (oferta {offer:016x}, {})", if push { "recebendo" } else { "enviando" });
-            xfer.data(offer, push, crate::xfer::DataConn { reader, writer, sealer, opener });
+            xfer.data(offer, push, random, crate::xfer::DataConn { reader, writer, sealer, opener });
             return;
         }
     };

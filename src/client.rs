@@ -54,6 +54,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
         shared.clone(),
         clip.as_ref().map(|c| c.setter()),
         crate::xfer::staging_root(),
+        crate::xfer::vfs_dir(),
     );
     loop {
         if !inj.healthy() {
@@ -300,7 +301,10 @@ fn handle(msg: Msg, st: &mut State, cfg: &Config, inj: &mut dyn Injector) -> Opt
         | Msg::FileEntry { .. }
         | Msg::FileChunk(_)
         | Msg::FileDone
-        | Msg::FileAbort(_) => {}
+        | Msg::FileAbort(_)
+        | Msg::ReadReq { .. }
+        | Msg::ReadResp { .. }
+        | Msg::ReadErr { .. } => {}
     }
     None
 }
