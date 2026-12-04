@@ -160,6 +160,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     let mut move_tick = tokio::time::interval(MOVE_FLUSH);
     move_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let awake = crate::awake::Awake::start();
+    let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     let mut awake_tick = tokio::time::interval(crate::awake::REPORT_EVERY);
     let limiter = Arc::new(Mutex::new(Limiter::default()));
     let hello = Msg::Hello { version: PROTOCOL_VERSION, host: hostname(), screen: (desktop.w as u32, desktop.h as u32) };
@@ -200,6 +201,11 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     log::info!("cliente saiu pela borda em {pos}");
                     if captured.take().is_some() {
                         release(layout(client.as_ref().unwrap()).remote_to_local(pos));
+                    }
+                }
+                ClientEvent::Msg { id, msg: Msg::Clipboard { text } } if client.as_ref().is_some_and(|c| c.id == id) => {
+                    if let Some(c) = &clip {
+                        c.set(text);
                     }
                 }
                 ClientEvent::Msg { id, msg: Msg::Awake } if client.as_ref().is_some_and(|c| c.id == id) => {
@@ -270,6 +276,11 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                             release(along);
                         }
                     }
+                }
+            }
+            text = crate::clipboard::next(&mut clip) => {
+                if let Some(c) = client.as_mut() {
+                    let _ = c.send(&Msg::Clipboard { text }).await;
                 }
             }
             _ = heartbeat.tick() => {

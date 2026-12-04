@@ -2132,9 +2132,10 @@ dependencies = [
 
 [[package]]
 name = "lan-keyboard"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "ashpd",
  "bincode",
  "chacha20poly1305",
@@ -2153,6 +2154,7 @@ dependencies = [
  "toml",
  "windows",
  "winresource",
+ "x11rb",
 ]
 
 [[package]]

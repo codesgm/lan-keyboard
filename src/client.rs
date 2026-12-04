@@ -39,9 +39,10 @@ fn new_injector(cfg: &Config) -> anyhow::Result<Box<dyn Injector>> {
 pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     secure::check_pin(&cfg.pin)?;
     let mut inj = new_injector(&cfg)?;
+    let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     loop {
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));
-        match session(&cfg, &shared, inj.as_mut()).await {
+        match session(&cfg, &shared, inj.as_mut(), &mut clip).await {
             Ok(()) => {}
             // PIN errado não melhora tentando de novo (e gasta tentativas do servidor).
             Err(e) if e.downcast_ref::<AuthError>().is_some() => {
@@ -75,7 +76,12 @@ impl State {
     }
 }
 
-async fn session(cfg: &Config, shared: &Shared, inj: &mut dyn Injector) -> anyhow::Result<()> {
+async fn session(
+    cfg: &Config,
+    shared: &Shared,
+    inj: &mut dyn Injector,
+    clip: &mut Option<crate::clipboard::ClipSync>,
+) -> anyhow::Result<()> {
     let addr = (cfg.server_addr.trim(), cfg.port);
     let sock = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr))
         .await
@@ -128,6 +134,12 @@ async fn session(cfg: &Config, shared: &Shared, inj: &mut dyn Injector) -> anyho
                     Ok(Err(e)) => break Err(e),
                     Err(_) => break Err(anyhow::anyhow!("servidor sem heartbeat")),
                 };
+                if let Msg::Clipboard { text } = msg {
+                    if let Some(c) = clip.as_ref() {
+                        c.set(text);
+                    }
+                    continue;
+                }
                 if msg == Msg::Awake {
                     if cfg.keep_awake {
                         awake.poke();
@@ -138,6 +150,11 @@ async fn session(cfg: &Config, shared: &Shared, inj: &mut dyn Injector) -> anyho
                     if let Err(e) = writer.write_all(&sealer.seal(&out)?).await {
                         break Err(e.into());
                     }
+                }
+            }
+            text = crate::clipboard::next(clip) => {
+                if let Err(e) = writer.write_all(&sealer.seal(&Msg::Clipboard { text })?).await {
+                    break Err(e.into());
                 }
             }
             _ = awake_tick.tick() => {
@@ -203,7 +220,7 @@ fn handle(msg: Msg, st: &mut State, cfg: &Config, inj: &mut dyn Injector) -> Opt
             }
             inj.key(hid, down);
         }
-        Msg::Hello { .. } | Msg::Leave { .. } | Msg::Heartbeat | Msg::Awake => {}
+        Msg::Hello { .. } | Msg::Leave { .. } | Msg::Heartbeat | Msg::Awake | Msg::Clipboard { .. } => {}
     }
     None
 }

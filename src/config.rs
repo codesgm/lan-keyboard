@@ -44,6 +44,8 @@ pub struct Config {
     pub scroll_speed: f32,
     /// Impede o outro PC de bloquear/suspender enquanto este é usado.
     pub keep_awake: bool,
+    /// Ctrl+C num PC, Ctrl+V no outro (texto).
+    pub share_clipboard: bool,
     /// PIN compartilhado (igual nos dois PCs).
     pub pin: String,
     /// Resolução local (detectada ou manual).
@@ -64,6 +66,7 @@ impl Default for Config {
             scroll_speed: 1.0,
             pin: crate::secure::random_pin(),
             keep_awake: true,
+            share_clipboard: true,
             local_size: (1920, 1080),
             remote_size: (1920, 1080),
         }

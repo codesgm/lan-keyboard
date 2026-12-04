@@ -1,7 +1,7 @@
 use crate::config::Side;
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Button {
@@ -31,4 +31,6 @@ pub enum Msg {
     Heartbeat,
     /// Usuário ativo deste lado: o outro PC não deve entrar em descanso/bloqueio.
     Awake,
+    /// Texto copiado neste PC.
+    Clipboard { text: String },
 }

@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-const MAX_FRAME: usize = 64 * 1024;
+/// Cabe o maior clipboard (`clipboard::MAX_TEXT`) + overhead.
+const MAX_FRAME: usize = 5 * 1024 * 1024;
 pub const MIN_PIN: usize = 4;
 
 /// PIN não confere (falha ao decifrar a 1ª mensagem).

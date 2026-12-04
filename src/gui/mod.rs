@@ -92,6 +92,9 @@ impl App {
             ui.label("Manter o outro PC acordado:");
             ui.checkbox(&mut self.cfg.keep_awake, "evita bloqueio/descanso enquanto uso este");
             ui.end_row();
+            ui.label("Clipboard compartilhado:");
+            ui.checkbox(&mut self.cfg.share_clipboard, "Ctrl+C num PC, Ctrl+V no outro (texto)");
+            ui.end_row();
             ui.label("Resolução local:");
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut self.cfg.local_size.0).range(320..=16384));

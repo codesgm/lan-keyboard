@@ -6,6 +6,7 @@ mod capture_linux;
 mod capture_windows;
 mod awake;
 mod client;
+mod clipboard;
 mod config;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
