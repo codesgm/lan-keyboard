@@ -49,6 +49,7 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     local_ip: Option<String>,
     copied_at: Option<Instant>,
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     frames: u32,
 }
 
