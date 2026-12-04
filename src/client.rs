@@ -42,7 +42,9 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     let mut clip = cfg.share_clipboard.then(crate::clipboard::ClipSync::start);
     loop {
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));
-        match session(&cfg, &shared, inj.as_mut(), &mut clip).await {
+        let res = session(&cfg, &shared, inj.as_mut(), &mut clip).await;
+        shared.update(|s| s.peer = None);
+        match res {
             Ok(()) => {}
             // PIN errado não melhora tentando de novo (e gasta tentativas do servidor).
             Err(e) if e.downcast_ref::<AuthError>().is_some() => {
@@ -103,6 +105,7 @@ async fn session(
     match first {
         Ok(Msg::Hello { version, host, .. }) => {
             anyhow::ensure!(version == PROTOCOL_VERSION, "versão do servidor {version} ≠ {PROTOCOL_VERSION}");
+            shared.update(|s| s.peer = Some(host.clone()));
             shared.status(format!("Conectado a {host}"));
         }
         Ok(other) => anyhow::bail!("esperava Hello, veio {other:?}"),

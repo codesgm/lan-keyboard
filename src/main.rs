@@ -63,7 +63,8 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([560.0, 420.0])
+            .with_inner_size([880.0, 620.0])
+            .with_min_inner_size([760.0, 560.0])
             .with_title("lan-keyboard")
             // app_id casa com o .desktop instalado (--install) -> ícone certo na dock do GNOME.
             .with_app_id("lan-keyboard")

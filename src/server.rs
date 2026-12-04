@@ -193,7 +193,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     if let Some(along) = captured.take() {
                         release(along);
                     }
-                    shared.update(|s| s.remote_size = Some(screen));
+                    shared.update(|s| { s.remote_size = Some(screen); s.peer = Some(host.clone()); });
                     shared.status(format!("Conectado: {host} ({}x{})", screen.0, screen.1));
                     client = Some(Client { id, writer, sealer, screen });
                 }
@@ -218,6 +218,7 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
                     if let Some(along) = captured.take() {
                         release(along);
                     }
+                    shared.update(|s| s.peer = None);
                     shared.status(format!("Cliente desconectou. Aguardando na porta {}…", cfg.port));
                 }
                 _ => {}

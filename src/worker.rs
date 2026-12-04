@@ -10,6 +10,8 @@ pub struct SharedState {
     pub status: String,
     pub local_size: Option<(u32, u32)>,
     pub remote_size: Option<(u32, u32)>,
+    /// Nome do outro PC enquanto conectado.
+    pub peer: Option<String>,
 }
 
 #[derive(Clone)]
@@ -70,6 +72,7 @@ impl Worker {
                     r = run(cfg, shared.clone()) => r,
                     _ = rx => Ok(()),
                 };
+                shared.update(|s| s.peer = None);
                 match res {
                     Ok(()) => shared.status("Parado"),
                     Err(e) => shared.status(format!("Erro: {e:#}")),

@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "lan-keyboard"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2145,6 +2145,7 @@ dependencies = [
  "evdev",
  "futures-util",
  "getrandom 0.4.3",
+ "image",
  "log",
  "reis",
  "serde",
