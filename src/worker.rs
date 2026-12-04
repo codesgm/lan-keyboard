@@ -25,6 +25,25 @@ pub struct TransferInfo {
     pub label: String,
     pub done: u64,
     pub total: u64,
+    pub started: std::time::Instant,
+}
+
+impl TransferInfo {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 { 1.0 } else { (self.done as f64 / self.total as f64).clamp(0.0, 1.0) as f32 }
+    }
+
+    /// Bytes/s médios desde o início.
+    pub fn speed(&self) -> f64 {
+        let s = self.started.elapsed().as_secs_f64();
+        if s < 0.3 { 0.0 } else { self.done as f64 / s }
+    }
+
+    /// Tempo restante estimado, em segundos.
+    pub fn eta(&self) -> Option<u64> {
+        let v = self.speed();
+        (v > 0.0).then(|| (self.total.saturating_sub(self.done) as f64 / v).ceil() as u64)
+    }
 }
 
 #[derive(Clone)]

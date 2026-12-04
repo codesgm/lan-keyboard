@@ -52,6 +52,7 @@ pub struct App {
     copied_at: Option<Instant>,
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     frames: u32,
+    title: String,
 }
 
 impl App {
@@ -80,6 +81,7 @@ impl App {
             local_monitors,
             copied_at: None,
             frames: 0,
+            title: "lan-keyboard".into(),
         }
     }
 
@@ -104,6 +106,23 @@ impl App {
             Kind::Ok => format!("Conectado · {}", self.peer.as_deref().unwrap_or("")),
             Kind::Waiting if self.cfg.role == Role::Server => "Aguardando".into(),
             Kind::Waiting => "Conectando".into(),
+        }
+    }
+
+    /// Título da janela (aparece na barra de tarefas) com o progresso.
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let t = self.shared.read(|s| s.transfer.clone());
+        let title = match &t {
+            Some(t) => format!("{} {:.0}% · lan-keyboard", if t.sending { "⬆" } else { "⬇" }, t.fraction() * 100.0),
+            None => "lan-keyboard".to_string(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        if t.is_some() {
+            // Velocidade e tempo restante mudam mesmo sem evento novo.
+            ctx.request_repaint_after(Duration::from_millis(500));
         }
     }
 
@@ -164,6 +183,8 @@ impl App {
                 self.tab = tab;
             }
         }
+        ui.add_space(14.0);
+        self.sidebar_transfer(ui);
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(16.0);
             status_pill(ui, self.kind().color(), &self.short_status());
@@ -197,6 +218,7 @@ impl App {
 
     fn connection_page(&mut self, ui: &mut egui::Ui) {
         page_header(ui, "Conexão", "Escolha o papel deste PC e conecte ao outro.");
+        self.transfer_card(ui);
         let editable = !self.running();
         let w = (ui.available_width() - 12.0) / 2.0;
         ui.add_enabled_ui(editable, |ui| {
@@ -287,7 +309,6 @@ impl App {
             self.start();
         }
         ui.add_space(2.0);
-        self.transfer_card(ui);
         ui.horizontal_wrapped(|ui| {
             let k = self.kind();
             let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
@@ -303,21 +324,56 @@ impl App {
                 ui.set_width(ui.available_width());
                 let verb = if t.sending { "Enviando" } else { "Recebendo" };
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new(if t.sending { "⬆" } else { "⬇" }).color(ACCENT).size(16.0));
                     ui.label(RichText::new(format!("{verb} {}", t.label)).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{} de {}", crate::xfer::human(t.done), crate::xfer::human(t.total)))
-                                .color(MUTED),
-                        );
+                        ui.label(RichText::new(format!("{:.0}%", t.fraction() * 100.0)).strong());
                     });
                 });
-                let frac = if t.total == 0 { 1.0 } else { t.done as f32 / t.total as f32 };
-                ui.add(egui::ProgressBar::new(frac).desired_height(8.0).fill(ACCENT));
+                ui.add(egui::ProgressBar::new(t.fraction()).desired_height(10.0).fill(ACCENT).corner_radius(5));
+                let mut info = format!("{} de {}", crate::xfer::human(t.done), crate::xfer::human(t.total));
+                let v = t.speed();
+                if v > 0.0 {
+                    info += &format!("  ·  {}/s", crate::xfer::human(v as u64));
+                }
+                if let Some(eta) = t.eta().filter(|_| t.done < t.total) {
+                    info += &format!("  ·  falta {}", duration(eta));
+                }
+                ui.label(RichText::new(info).small().color(MUTED));
             });
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ui.add_space(4.0);
         } else if let Some(n) = note {
             ui.label(RichText::new(format!("📋  {n}")).small().color(MUTED));
         }
+    }
+
+    /// Barra compacta na barra lateral: aparece em qualquer aba.
+    fn sidebar_transfer(&self, ui: &mut egui::Ui) {
+        let Some(t) = self.shared.read(|s| s.transfer.clone()) else { return };
+        Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let verb = if t.sending { "⬆ Enviando" } else { "⬇ Recebendo" };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(verb).small().strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:.0}%", t.fraction() * 100.0)).small().strong().color(ACCENT));
+                    });
+                });
+                ui.add(egui::ProgressBar::new(t.fraction()).desired_height(6.0).fill(ACCENT).corner_radius(3));
+                let label: String = if t.label.chars().count() > 22 {
+                    t.label.chars().take(21).collect::<String>() + "…"
+                } else {
+                    t.label.clone()
+                };
+                ui.label(RichText::new(label).small().color(MUTED));
+            });
+        ui.add_space(8.0);
     }
 
     fn layout_page(&mut self, ui: &mut egui::Ui) {
@@ -417,6 +473,18 @@ impl App {
     fn dev_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = std::env::var_os("LANKB_SHOT") else { return };
         self.frames += 1;
+        if self.frames == 1 && std::env::var_os("LANKB_FAKE_TRANSFER").is_some() {
+            self.worker = None;
+            self.shared.update(|s| {
+                s.transfer = Some(crate::worker::TransferInfo {
+                    sending: false,
+                    label: "Fotos das férias 2026".into(),
+                    done: 1_288_490_188,
+                    total: 3_221_225_472,
+                    started: Instant::now() - Duration::from_secs(12),
+                })
+            });
+        }
         if self.frames == 1 {
             self.tab = match std::env::var("LANKB_TAB").as_deref() {
                 Ok("1") => Tab::Layout,
@@ -433,6 +501,14 @@ impl App {
                 std::process::exit(0);
             });
         }
+    }
+}
+
+fn duration(secs: u64) -> String {
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}min {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}min", secs / 3600, secs % 3600 / 60),
     }
 }
 
@@ -515,12 +591,15 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 self.restart_banner(ui);
                 match self.tab {
-                    Tab::Connection => self.connection_page(ui),
+                    Tab::Connection => {
+                        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.connection_page(ui));
+                    }
                     Tab::Layout => self.layout_page(ui),
                     Tab::Settings => self.settings_page(ui),
                 }
             });
         self.autosave(ui.ctx());
+        self.update_title(ui.ctx());
         #[cfg(debug_assertions)]
         self.dev_screenshot(ui.ctx());
     }

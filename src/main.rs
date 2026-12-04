@@ -17,6 +17,7 @@ mod inject_portal;
 mod inject_windows;
 mod keymap;
 mod monitors;
+mod notify;
 mod protocol;
 mod secure;
 mod server;

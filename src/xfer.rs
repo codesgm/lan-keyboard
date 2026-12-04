@@ -37,6 +37,8 @@ const KEEP_DONE: usize = 2;
 const DISK_MARGIN: u64 = 256 << 20;
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 const IMAGE_NAME: &str = "imagem.png";
+/// Abaixo disso a transferência é rápida demais para valer notificação.
+const NOTIFY_MIN: u64 = 10 << 20;
 
 /// O que foi copiado neste PC (além de texto).
 pub enum Content {
@@ -92,7 +94,7 @@ enum Cmd {
     Data { id: u64, push: bool, conn: DataConn },
     Scanned { seq: u64, result: anyhow::Result<(Offer, Source)> },
     Finished { id: u64, result: anyhow::Result<()> },
-    Applied { note: String },
+    Applied { note: String, notify: bool },
     PushTimeout { id: u64 },
 }
 
@@ -275,7 +277,12 @@ impl Actor {
             }
             Cmd::Data { id, push, conn } => self.on_data(id, push, conn),
             Cmd::Finished { id, result } => self.on_finished(id, result),
-            Cmd::Applied { note } => self.note(note),
+            Cmd::Applied { note, notify } => {
+                if notify {
+                    crate::notify::show("Pronto para colar", &note);
+                }
+                self.note(note);
+            }
             Cmd::PushTimeout { id } => {
                 if let Some(inc) = &self.incoming {
                     if inc.offer.id == id && matches!(inc.state, InState::AwaitPush) {
@@ -433,7 +440,9 @@ impl Actor {
         let dir = inc.dir.expect("dir");
         if let Err(e) = result {
             remove_later(dir);
-            return self.note(format!("falha ao receber: {e:#}"));
+            let msg = format!("falha ao receber: {e:#}");
+            crate::notify::show("Falha ao receber do outro PC", &format!("{e:#}"));
+            return self.note(msg);
         }
         let Some(clip) = self.clip.clone() else { return };
         // Pastas antigas (mantém a atual e a anterior).
@@ -443,12 +452,13 @@ impl Actor {
         }
         let me = self.me.clone();
         let offer = inc.offer;
+        let notify = offer.total >= NOTIFY_MIN;
         tokio::task::spawn_blocking(move || {
             let note = match apply(&clip, &dir, &offer) {
                 Ok(n) => n,
                 Err(e) => format!("falha ao colocar no clipboard: {e:#}"),
             };
-            let _ = me.send(Cmd::Applied { note });
+            let _ = me.send(Cmd::Applied { note, notify });
         });
     }
 
@@ -654,6 +664,7 @@ struct Progress<'a> {
     total: u64,
     done: u64,
     last: Instant,
+    started: Instant,
 }
 
 impl<'a> Progress<'a> {
@@ -663,8 +674,15 @@ impl<'a> Progress<'a> {
             (_, [one]) => one.clone(),
             (_, many) => plural(many.len(), "item", "itens"),
         };
-        let p = Self { shared, sending, label, total: offer.total, done: 0, last: Instant::now() };
+        let now = Instant::now();
+        let p = Self { shared, sending, label, total: offer.total, done: 0, last: now, started: now };
         p.publish();
+        if !sending && offer.total >= NOTIFY_MIN {
+            crate::notify::show(
+                &format!("Recebendo {}", p.label),
+                &format!("{} do outro PC. O progresso aparece no lan-keyboard.", human(offer.total)),
+            );
+        }
         p
     }
     fn add(&mut self, n: u64) {
@@ -675,7 +693,13 @@ impl<'a> Progress<'a> {
         }
     }
     fn publish(&self) {
-        let info = TransferInfo { sending: self.sending, label: self.label.clone(), done: self.done, total: self.total };
+        let info = TransferInfo {
+            sending: self.sending,
+            label: self.label.clone(),
+            done: self.done,
+            total: self.total,
+            started: self.started,
+        };
         self.shared.update(|s| s.transfer = Some(info));
     }
 }
@@ -951,12 +975,29 @@ mod tests {
             stream_out(&mut w, &mut s, &src, &o2, &sh2).await.unwrap();
         });
         let before = vm_hwm_kb();
+        // Amostra o progresso publicado para a GUI durante a transferência.
+        let (sh3, stop) = (shared.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let stop2 = stop.clone();
+        let sampler = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some(t) = sh3.read(|s| s.transfer.clone()) {
+                    seen.push(t.done);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            seen
+        });
         let sock = TcpStream::connect(addr).await.unwrap();
         let (mut r, mut w) = sock.into_split();
         let (_s, mut o) = secure::handshake(&mut r, &mut w, "123456", false).await.unwrap();
         let dest = tmp("dest");
         receive(&mut r, &mut o, &dest, &offer, &shared).await.unwrap();
         server.await.unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let seen = sampler.await.unwrap();
+        assert!(seen.iter().any(|&d| d > 0 && d < offer.total), "progresso intermediário não publicado: {seen:?}");
+        assert!(shared.read(|s| s.transfer.is_none()), "progresso não foi limpo no fim");
         let grew_mb = vm_hwm_kb().saturating_sub(before) / 1024;
 
         assert_eq!(std::fs::read(dest.join("pasta/sub/pequeno.txt")).unwrap(), b"ola");
