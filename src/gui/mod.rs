@@ -276,25 +276,29 @@ impl App {
             ui.add_space(6.0);
 
             section(ui, "PIN de pareamento");
+            // Campo e botões na mesma linha, com a mesma altura.
+            let h = 46.0;
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 ui.add_enabled(
                     editable,
                     egui::TextEdit::singleline(&mut self.cfg.pin)
                         .font(egui::FontId::monospace(26.0))
                         .char_limit(12)
-                        .margin(Margin::symmetric(14, 8))
+                        .margin(Margin::symmetric(14, 6))
+                        .min_size(vec2(0.0, h))
                         .desired_width(190.0),
                 );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    if ui.button("📋  Copiar").clicked() {
-                        ui.ctx().copy_text(self.cfg.pin.clone());
-                        self.copied_at = Some(Instant::now());
-                    }
-                    if ui.add_enabled(editable, egui::Button::new("🔄  Gerar novo")).clicked() {
-                        self.cfg.pin = crate::secure::random_pin();
-                    }
-                });
+                let btn = |t: &str| egui::Button::new(t).min_size(vec2(0.0, h));
+                if ui.add(btn("📋  Copiar")).on_hover_text("Copiar PIN").clicked() {
+                    ui.ctx().copy_text(self.cfg.pin.clone());
+                    self.copied_at = Some(Instant::now());
+                }
+                let novo = ui.add_enabled(editable, btn("🔄  Gerar novo"));
+                let novo = if editable { novo.on_hover_text("Sorteia um PIN novo") } else { novo.on_disabled_hover_text("Pare para trocar o PIN") };
+                if novo.clicked() {
+                    self.cfg.pin = crate::secure::random_pin();
+                }
             });
             let hint = if self.copied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
                 ui.ctx().request_repaint_after(Duration::from_millis(300));
