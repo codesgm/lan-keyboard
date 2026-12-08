@@ -137,7 +137,35 @@ impl Drop for Worker {
 
 async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     match cfg.role {
-        Role::Server => crate::server::run(cfg, shared).await,
+        Role::Server => loop {
+            // Depois de suspender/bloquear, o GNOME derruba a captura: recria sozinho.
+            let e = match crate::server::run(cfg.clone(), shared.clone()).await {
+                Ok(()) => return Ok(()),
+                Err(e) => e,
+            };
+            if is_fatal(&e) {
+                return Err(e);
+            }
+            shared.update(|s| s.peer = None);
+            shared.status(format!("Captura caiu ({e:#}). Reiniciando em 3s…"));
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        },
         Role::Client => crate::client::run(cfg, shared).await,
     }
+}
+
+/// Erros que não melhoram tentando de novo: usuário recusou a permissão,
+/// não respondeu, PIN inválido ou porta ocupada.
+pub fn is_fatal(e: &anyhow::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    if e.chain().any(|c| {
+        matches!(
+            c.downcast_ref::<ashpd::Error>(),
+            Some(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled))
+        )
+    }) {
+        return true;
+    }
+    let s = format!("{e:#}");
+    ["negada", "sem resposta ao pedido", "PIN precisa", "ocupada"].iter().any(|k| s.contains(k))
 }

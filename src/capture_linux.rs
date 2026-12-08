@@ -46,7 +46,10 @@ async fn setup_and_run(
     cmd_rx: mpsc::UnboundedReceiver<CapCmd>,
     ready: &mut Option<tokio::sync::oneshot::Sender<anyhow::Result<Desktop>>>,
 ) -> anyhow::Result<()> {
-    let ic = InputCapture::new().await.context("portal InputCapture indisponível")?;
+    // Conexão D-Bus própria: a global do ashpd morre junto com o 1º runtime e
+    // depois disso todo pedido ao portal fica sem resposta (bug de "não pede permissão").
+    let conn = ashpd::zbus::Connection::session().await.context("sem D-Bus")?;
+    let ic = InputCapture::with_connection(conn).await.context("portal InputCapture indisponível")?;
     let (session, _caps) = ic
         .create_session(
             None,
@@ -113,12 +116,13 @@ async fn session_body(
 
     let activated = ic.receive_activated().await?;
     let deactivated = ic.receive_deactivated().await?;
+    let disabled = ic.receive_disabled().await?;
     ic.enable(session, Default::default()).await?;
 
     if let Some(r) = ready.take() {
         let _ = r.send(Ok(desktop));
     }
-    run(side, desktop, ic, session, context, ei_events, activated, deactivated, tx, cmd_rx).await
+    run(side, desktop, ic, session, context, ei_events, activated, deactivated, disabled, tx, cmd_rx).await
 }
 
 /// Solta captura, desativa e fecha a sessão (cada passo com timeout).
@@ -149,10 +153,11 @@ async fn run(
     mut ei_events: reis::tokio::EiConvertEventStream,
     activated: impl futures_util::Stream<Item = ashpd::desktop::input_capture::Activated>,
     deactivated: impl futures_util::Stream<Item = ashpd::desktop::input_capture::Deactivated>,
+    disabled: impl futures_util::Stream<Item = ashpd::desktop::input_capture::Disabled>,
     tx: &mpsc::UnboundedSender<CapEvent>,
     mut cmds: mpsc::UnboundedReceiver<CapCmd>,
 ) -> anyhow::Result<()> {
-    futures_util::pin_mut!(activated, deactivated);
+    futures_util::pin_mut!(activated, deactivated, disabled);
     // (activation_id, along na entrada)
     let mut active: Option<(Option<u32>, f32)> = None;
     let mut hotkey = Hotkey::default();
@@ -176,6 +181,9 @@ async fn run(
                 active = Some((act.activation_id(), along));
                 hotkey.reset();
                 let _ = tx.send(CapEvent::Activated { along });
+            }
+            Some(_) = disabled.next() => {
+                anyhow::bail!("o GNOME desativou a captura (suspensão ou bloqueio?)");
             }
             Some(_) = deactivated.next() => {
                 if active.take().is_some() {

@@ -74,7 +74,7 @@ mod linux {
             Ok(c) => c,
             Err(e) => return log::warn!("keep-awake: sem D-Bus: {e}"),
         };
-        let proxy = InhibitProxy::new().await.ok();
+        let proxy = InhibitProxy::with_connection(conn.clone()).await.ok();
         let mut held: Option<ashpd::desktop::Request<()>> = None;
         let mut until = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(2));

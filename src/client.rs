@@ -58,8 +58,17 @@ pub async fn run(cfg: Config, shared: Shared) -> anyhow::Result<()> {
     );
     loop {
         if !inj.healthy() {
+            // Ex.: depois de suspender, o GNOME encerra o controle remoto.
             log::warn!("injeção encerrada pelo sistema; pedindo de novo");
-            inj = new_injector(&cfg, &shared).await?;
+            match new_injector(&cfg, &shared).await {
+                Ok(i) => inj = i,
+                Err(e) if crate::worker::is_fatal(&e) => return Err(e),
+                Err(e) => {
+                    shared.status(format!("Controle remoto indisponível ({e:#}). Tentando de novo em 3s…"));
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                }
+            }
         }
         shared.status(format!("Conectando em {}:{}…", cfg.server_addr, cfg.port));
         let res = session(&cfg, &shared, inj.as_mut(), &mut clip, &xfer, &mut xfer_out).await;

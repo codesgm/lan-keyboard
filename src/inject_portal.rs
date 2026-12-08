@@ -82,7 +82,9 @@ async fn run(
     mut cmds: mpsc::UnboundedReceiver<Cmd>,
     ready: &mut Option<oneshot::Sender<anyhow::Result<Area>>>,
 ) -> anyhow::Result<()> {
-    let rd = RemoteDesktop::new().await.context("portal RemoteDesktop indisponível")?;
+    // Conexão própria (ver capture_linux.rs).
+    let conn = ashpd::zbus::Connection::session().await.context("sem D-Bus")?;
+    let rd = RemoteDesktop::with_connection(conn).await.context("portal RemoteDesktop indisponível")?;
     let session = rd.create_session(CreateSessionOptions::default()).await?;
     // Sempre fecha a sessão, mesmo com erro (não deixa o GNOME "controlado").
     let r = body(&rd, &session, &mut cmds, ready).await;
@@ -321,5 +323,43 @@ mod tests {
             tokio::time::sleep(Duration::from_micros(1_000_000 / hz)).await;
         }
         println!("DONE");
+    }
+}
+
+#[cfg(test)]
+mod conn_tests {
+    use super::*;
+
+    fn in_fresh_runtime<F: std::future::Future<Output = bool> + Send + 'static>(f: impl FnOnce() -> F + Send + 'static) -> bool {
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), f()).await.unwrap_or(false) })
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// Reproduz o bug: a conexão global do ashpd morre com o 1º runtime.
+    #[test]
+    #[ignore]
+    fn global_connection_dies_with_first_runtime() {
+        let call = || async { RemoteDesktop::new().await.unwrap().available_device_types().await.is_ok() };
+        assert!(in_fresh_runtime(call), "1ª chamada");
+        assert!(!in_fresh_runtime(call), "2ª chamada deveria travar (bug confirmado)");
+    }
+
+    /// Com conexão própria por sessão, funciona em runtimes seguidos.
+    #[test]
+    fn own_connection_survives_new_runtimes() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            return;
+        }
+        let call = || async {
+            let c = ashpd::zbus::Connection::session().await.unwrap();
+            RemoteDesktop::with_connection(c).await.unwrap().available_device_types().await.is_ok()
+        };
+        for i in 0..3 {
+            assert!(in_fresh_runtime(call), "chamada {i} travou");
+        }
     }
 }
